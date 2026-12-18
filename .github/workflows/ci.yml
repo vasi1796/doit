@@ -6,6 +6,13 @@ on:
   pull_request:
 
 jobs:
+  caddy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Caddy health check
+        run: ./scripts/test-caddy-healthcheck.sh
+
   go:
     runs-on: ubuntu-latest
 

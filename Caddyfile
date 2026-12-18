@@ -1,3 +1,10 @@
+# Keep the container probe off the public HTTP-to-HTTPS redirect.
+http://:8081 {
+	bind 127.0.0.1
+	respond /livez "OK" 200
+	respond 404
+}
+
 {$DOMAIN:localhost} {
 	# -------------------------------------------------------------------------
 	# TLS — automatic via Let's Encrypt in production.
