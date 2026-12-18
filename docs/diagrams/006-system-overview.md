@@ -89,7 +89,8 @@ sequenceDiagram
     participant Dev as Developer
     participant GH as GitHub
     participant CI as GitHub Actions
-    participant WH as Deployer Sidecar<br/>(VPS)
+    participant WH as Webhook receiver
+    participant DW as Private deploy worker
     participant DC as Docker Compose<br/>(VPS)
     participant Caddy as Caddy
 
@@ -105,15 +106,17 @@ sequenceDiagram
         GH->>WH: POST /deploy/webhook<br/>(HMAC-SHA256 signed)
         WH->>WH: Verify signature
         WH->>WH: Check ref = refs/heads/main
+        WH->>DW: Connect to Unix socket (no payload)
+        DW-->>WH: Accepted
         WH-->>GH: 200 {"status":"deploying"}
     end
 
-    WH->>DC: git pull --ff-only
-    WH->>DC: docker compose -p doit build<br/>doit-api web-build worker<br/>worker-recurring worker-reminder
-    WH->>DC: docker rm -f doit-web-build
-    WH->>DC: docker compose -p doit up -d<br/>(same five services)
+    DW->>DW: Fast-forward clean main to origin/main
+    DW->>DC: docker compose -p doit build<br/>doit-api web-build worker<br/>worker-recurring worker-reminder
+    DW->>DC: docker rm -f doit-web-build
+    DW->>DC: docker compose -p doit up -d --no-deps<br/>(same five services)
 
-    Note over DC: App services only — postgres,<br/>rabbitmq, caddy, deployer are<br/>NOT touched by auto-deploy
+    Note over DC: Auto-deploy leaves infrastructure,<br/>receiver and deployment worker running
 
     DC->>DC: web-build: npm ci +<br/>npm run build
     DC->>DC: cp dist → web_dist volume
@@ -125,12 +128,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    subgraph "Deployer Sidecar"
-        WH[Webhook Handler<br/>:9000] -->|HMAC verified| Deploy[runDeploy]
-        Deploy --> Pull[git pull --ff-only]
+    WH[Webhook receiver<br/>:9000] -->|Unix socket connection| Deploy
+    subgraph "Private deployment worker"
+        Deploy[runDeploy] --> Pull[Fast-forward to origin/main]
         Pull --> Build[docker compose build<br/>five app services]
         Build --> RM[docker rm -f<br/>doit-web-build]
-        RM --> Up[docker compose up -d<br/>five app services]
+        RM --> Up[docker compose up -d --no-deps<br/>five app services]
     end
 
     subgraph "Safety"
@@ -147,4 +150,4 @@ flowchart LR
 - Service worker uses network-first for `index.html` so deploys take effect on next page load
 - Auto-deploy covers only the five app services (doit-api, web-build, worker, worker-recurring, worker-reminder). Changes to the Caddyfile, compose infra stanzas, or the deployer itself need a manual `docker compose up -d --build` on the host
 - If `DEPLOY_WEBHOOK_SECRET` is unset the deployer idles (webhook returns 503) instead of deploying
-- `git pull --ff-only` prevents accidental force-pushes from corrupting the deploy
+- The worker refuses local commits, tracked changes and divergent branch histories.

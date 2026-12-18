@@ -16,6 +16,7 @@ while IFS= read -r arg; do
 done < <(jq -r '.healthcheck.test[1:][]' <<<"$caddy")
 
 id=$(docker run -d --rm --network none --init \
+    --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
     -e DOMAIN=app.example.test -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
     "$(jq -r '.image' <<<"$caddy")")
 trap 'docker stop -t 2 "$id" >/dev/null' EXIT

@@ -19,11 +19,12 @@ Run the commands in this guide from the repository root on the Docker host.
 
 ### Find an existing installation
 
-Find the directory mounted at `/repo` in the deployer.
-This works even when the webhook is disabled, provided the container exists.
+Find the directory mounted at `/repo` in the private deployment worker.
+For an installation that predates the split, check the original deployer.
 
 ```bash
-repo=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/repo"}}{{.Source}}{{end}}{{end}}' doit-deployer)
+repo=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/repo"}}{{.Source}}{{end}}{{end}}' doit-deploy-worker 2>/dev/null ||
+       docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/repo"}}{{.Source}}{{end}}{{end}}' doit-deployer)
 test -n "$repo" && test -f "$repo/docker-compose.yml" && cd "$repo" && pwd
 ```
 
@@ -192,25 +193,57 @@ Set `DEPLOY_WEBHOOK_SECRET` in `.env`, then configure GitHub:
 4. Content type: `application/json`
 5. Events: Just the push event
 
-The `deployer` sidecar container receives the webhook, verifies the
-HMAC-SHA256 signature, and on pushes to main runs `git pull --ff-only`,
-rebuilds the five app services (`doit-api`, `web-build`, `worker`,
-`worker-recurring`, `worker-reminder`), resets the one-shot `web-build`
-container, and brings those services up. Non-main pushes are ignored.
-If `DEPLOY_WEBHOOK_SECRET` is unset, the deployer idles and the webhook
-returns 503.
+The `deployer` receiver verifies the GitHub signature and ignores other
+branches. For a signed push to `main`, it connects to a Unix socket shared
+with `deploy-worker`. The worker reads no request data. It accepts one job
+at a time (200), rejects overlaps (409) and has no HTTP listener. The receiver
+returns 503 if the worker is unavailable or the webhook secret is empty.
+An empty secret disables the worker listener as well.
 
-Auto-deploy leaves `postgres`, `rabbitmq`, `caddy` and the deployer running.
-Apply changes to these services separately on the Docker host.
+Only the worker has the Docker socket and writable checkout. Treat the worker
+and anyone who can change `main` as trusted host administrators. Protect the
+branch and use read-only Git credentials. The checkout must be owned by UID
+1000 and the Docker socket accessible to GID 999 with the supplied image.
+The worker needs a clean tracked checkout on `main` that can fast-forward to
+`origin/main`. It rebuilds `doit-api`, `web-build`, `worker`, `worker-recurring`
+and `worker-reminder`, resets the one-shot web build and starts those five
+services. `DEPLOY_TIMEOUT` bounds the job (default `30m`). Check
+`docker compose logs deploy-worker` for completion before assuming success.
 
-The sidecar uses the Compose project name `doit`. Use a checkout directory
+The worker uses the Compose project name `doit`. Use a checkout directory
 named `doit` or set `COMPOSE_PROJECT_NAME=doit` in `.env` so host commands
 target the same project.
 
-If using a private repo, set the git remote to use a PAT:
+### Upgrade from the combined webhook
+
+The old webhook updates application services only. To replace the privileged
+receiver, use the [manual update](#9-updates) on the host once, including the
+full Compose rebuild. Keep all data volumes. Expect brief downtime as Caddy
+and the API change networks. The GitHub URL, secret and application data stay
+the same. Apply future changes to infrastructure or either deployment service
+from the host too.
+
+Caddy keeps the existing TLS volumes and only the capability to bind low
+ports. It shares networks with the API and the receiver. Database and broker
+traffic stays on the backend network. The API and workers now get explicit
+environment variables. Add future settings to the appropriate Compose service.
+
+Verify the receiver has only the read-only request volume, check both health
+endpoints and confirm the worker has no published ports.
+
 ```bash
-git remote set-url origin https://<user>:<token>@github.com/user/doit.git
+docker inspect --format '{{range .Mounts}}{{.Destination}} rw={{.RW}}{{end}}' doit-deployer
+docker compose ps deployer deploy-worker
+curl -fsS https://yourdomain.com/healthz
+curl -fsS https://yourdomain.com/deploy/healthz
 ```
+
+If deployments fail, stop both deployment services with
+`docker compose stop deployer deploy-worker`. Clear `DEPLOY_WEBHOOK_SECRET`
+in `.env` and recreate both services with `docker compose up -d deploy-worker deployer`
+to retain the health endpoint while using manual updates. The health endpoint
+checks the receiver alone. A compromised receiver could still request repeated
+rebuilds while auto-deploy is enabled.
 
 ### Apply Caddy changes after a webhook update
 

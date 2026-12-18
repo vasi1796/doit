@@ -272,7 +272,7 @@ The entire stack runs on a single VPS using Docker Compose. Caddy handles TLS te
 - **worker** -- Go binary, consumes all events from RabbitMQ, updates read models (projections)
 - **worker-recurring** -- Go binary, consumes from RabbitMQ, generates next occurrences for recurring tasks
 - **worker-reminder** -- Go binary, morning digest + per-task due-time Web Push notifications
-- **deployer** -- webhook sidecar: GitHub push to main -> git pull -> rebuild app services (idles if `DEPLOY_WEBHOOK_SECRET` is unset)
+- **deployer** verifies GitHub pushes to main and signals a private **deploy-worker** through a Unix socket. Only the worker can update the checkout and rebuild the app services. Both idle if `DEPLOY_WEBHOOK_SECRET` is unset. See [ADR-014](adr/014-isolate-deployer.md).
 
 ### 6.2 Estimated Running Cost
 
