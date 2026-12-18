@@ -13,11 +13,30 @@ Deploy DoIt using Docker Compose with Caddy for automatic TLS.
 
 ---
 
-## 2. Clone and Configure
+## 2. Locate or Create the Checkout
+
+Run the commands in this guide from the repository root on the Docker host.
+
+### Find an existing installation
+
+Find the directory mounted at `/repo` in the deployer.
+This works even when the webhook is disabled, provided the container exists.
 
 ```bash
-git clone https://github.com/vasi1796/doit.git /opt/doit
-cd /opt/doit
+repo=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/repo"}}{{.Source}}{{end}}{{end}}' doit-deployer)
+test -n "$repo" && test -f "$repo/docker-compose.yml" && cd "$repo" && pwd
+```
+
+If this prints no path, locate the original checkout before continuing.
+Use the directory containing the deployed `docker-compose.yml` and `.env`.
+
+### Clone and configure a new installation
+
+Choose a directory you can write to. This example uses `$HOME/doit`.
+
+```bash
+git clone https://github.com/vasi1796/doit.git "$HOME/doit"
+cd "$HOME/doit"
 cp .env.example .env
 ```
 
@@ -120,15 +139,19 @@ All services use `restart: unless-stopped` — they restart automatically when D
 
 ## 8. Backups
 
+Start in the [existing installation](#find-an-existing-installation).
+
 ```bash
 chmod +x scripts/backup.sh
 sudo mkdir -p /var/backups/doit
 sudo chown "$USER" /var/backups/doit
 
-# Daily at 3:00 AM
-(crontab -l 2>/dev/null; echo "0 3 * * * /opt/doit/scripts/backup.sh >> /var/log/doit-backup.log 2>&1") | crontab -
+# Print the daily 03:00 entry with the absolute path to this checkout.
+printf '0 3 * * * "%s/scripts/backup.sh" >> /var/backups/doit/backup.log 2>&1\n' "$(pwd -P)"
+crontab -e
 ```
 
+Add the printed line once, replacing any previous DoIt backup entry.
 The cron entry runs as your user, so that user must own the backup directory
 (hence the `chown`) and be in the `docker` group. Retention is configurable
 via `BACKUP_RETAIN_DAILY` / `BACKUP_RETAIN_WEEKLY` (defaults: 7 daily +
@@ -143,9 +166,11 @@ which counts against the Let's Encrypt rate limit (50/week per domain).
 
 ## 9. Updates
 
+First [find the existing installation](#find-an-existing-installation) on the
+host. For a manual application update, run these commands from that checkout.
+
 ```bash
-cd /opt/doit
-git pull
+git pull --ff-only
 docker compose rm -fsv web-build   # so the one-shot frontend build re-runs
 docker compose up -d --build
 ```
@@ -175,19 +200,35 @@ container, and brings those services up. Non-main pushes are ignored.
 If `DEPLOY_WEBHOOK_SECRET` is unset, the deployer idles and the webhook
 returns 503.
 
-Auto-deploy deliberately does **not** touch `postgres`, `rabbitmq`, `caddy`,
-or the deployer itself (they rely on host bind mounts unavailable inside the
-sidecar). Changes to the Caddyfile, compose infra stanzas, or `deploy/` need
-a manual `docker compose up -d --build` on the host.
+Auto-deploy leaves `postgres`, `rabbitmq`, `caddy` and the deployer running.
+Apply changes to these services separately on the Docker host.
 
-The sidecar pins the compose project name to `doit`, so clone the repo into
-a directory named `doit` (as above) — or set `COMPOSE_PROJECT_NAME=doit` in
-`.env` — so host-run compose commands share the same project.
+The sidecar uses the Compose project name `doit`. Use a checkout directory
+named `doit` or set `COMPOSE_PROJECT_NAME=doit` in `.env` so host commands
+target the same project.
 
 If using a private repo, set the git remote to use a PAT:
 ```bash
 git remote set-url origin https://<user>:<token>@github.com/user/doit.git
 ```
+
+### Apply Caddy changes after a webhook update
+
+The webhook acknowledges the push before the pull finishes. In the
+[deployed checkout](#find-an-existing-installation), run `git rev-parse HEAD`
+and confirm it matches the expected commit on `main`. Then recreate only
+Caddy. This briefly interrupts HTTPS traffic.
+
+```bash
+docker compose -p doit up -d --no-deps --force-recreate --pull never caddy
+docker compose -p doit ps caddy
+curl -fsS https://yourdomain.com/healthz
+```
+
+If the status is `starting`, repeat `docker compose -p doit ps caddy` after
+30 seconds and confirm it shows `healthy`. Docker probes
+`http://127.0.0.1:8081/livez` inside the
+container. The public HTTPS `/healthz` request also checks the API and database.
 
 ---
 
