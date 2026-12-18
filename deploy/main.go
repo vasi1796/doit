@@ -1,6 +1,4 @@
-// Standalone deploy webhook sidecar.
-// Verifies GitHub HMAC-SHA256, deploys on pushes to main.
-// Runs outside the app containers with Docker socket access.
+// The webhook receiver has no checkout, Docker access or command runner.
 package main
 
 import (
@@ -10,29 +8,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
-	"sync"
+	"time"
 )
 
 var (
-	secret  string
-	repoDir string
-	mu      sync.Mutex // prevent concurrent deploys
+	secret     string
+	socketPath = "/run/deploy/request.sock"
 )
 
 func main() {
 	secret = os.Getenv("DEPLOY_WEBHOOK_SECRET")
 	if secret == "" {
-		log.Println("DEPLOY_WEBHOOK_SECRET is not set — auto-deploy disabled, serving health checks only")
-	}
-
-	repoDir = os.Getenv("REPO_DIR")
-	if repoDir == "" {
-		repoDir = "/repo"
+		slog.Info("auto-deploy disabled")
 	}
 
 	port := os.Getenv("WEBHOOK_PORT")
@@ -45,8 +37,17 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	log.Printf("deploy webhook listening on :%s (repo: %s)", port, repoDir)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+	server := &http.Server{
+		Addr:              ":" + port,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil {
+		slog.Error("webhook server stopped", "error", err)
+		os.Exit(1)
+	}
 }
 
 func handleWebhook(w http.ResponseWriter, r *http.Request) {
@@ -59,8 +60,12 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
+		if _, tooLarge := err.(*http.MaxBytesError); tooLarge {
+			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return
 	}
@@ -68,7 +73,6 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Verify HMAC-SHA256
 	sigHeader := r.Header.Get("X-Hub-Signature-256")
 	if !verifySignature(body, sigHeader) {
-		log.Printf("invalid webhook signature from %s", r.RemoteAddr)
 		http.Error(w, "invalid signature", http.StatusForbidden)
 		return
 	}
@@ -88,72 +92,42 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Prevent concurrent deploys
-	if !mu.TryLock() {
+	status, err := requestDeploy(socketPath)
+	if err != nil {
+		slog.Error("deployment request failed", "error", err)
+		http.Error(w, "deployment worker unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if status == 'B' {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		fmt.Fprintf(w, `{"status":"skipped","reason":"deploy already in progress"}`)
 		return
 	}
 
-	log.Println("main branch push detected, starting deploy")
 	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprintf(w, `{"status":"deploying"}`)
-
-	// Run deploy async — unlock when done
-	go func() {
-		defer mu.Unlock()
-		runDeploy()
-	}()
 }
 
-func runDeploy() {
-	composeFile := repoDir + "/docker-compose.yml"
-	// The repo is mounted at /repo inside the deployer, so compose derives
-	// project name "repo". We must set it to "doit" to match the host.
-	projectName := "doit"
-
-	// git pull
-	pullCmd := exec.Command("git", "-C", repoDir, "pull", "--ff-only")
-	pullOut, err := pullCmd.CombinedOutput()
+// Connecting is the entire request. No webhook data crosses this boundary.
+func requestDeploy(path string) (byte, error) {
+	deadline := time.Now().Add(3 * time.Second)
+	conn, err := net.DialTimeout("unix", path, time.Until(deadline))
 	if err != nil {
-		log.Printf("git pull failed: %s\n%s", err, pullOut)
-		return
+		return 0, fmt.Errorf("connect to worker: %w", err)
 	}
-	log.Printf("git pull: %s", pullOut)
-
-	// Step 1: Build images without touching running containers.
-	services := []string{
-		"doit-api", "web-build", "worker", "worker-recurring", "worker-reminder",
+	defer conn.Close()
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return 0, fmt.Errorf("set worker deadline: %w", err)
 	}
-	buildArgs := append([]string{"compose", "-p", projectName, "-f", composeFile, "build"}, services...)
-	buildCmd := exec.Command("docker", buildArgs...)
-	buildCmd.Dir = repoDir
-	buildOut, err := buildCmd.CombinedOutput()
-	if err != nil {
-		log.Printf("docker compose build failed: %s\n%s", err, buildOut)
-		return
+	var reply [1]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return 0, fmt.Errorf("read worker reply: %w", err)
 	}
-	log.Printf("build completed: %s", buildOut)
-
-	// Step 2: Remove the one-shot web-build container (it's always stopped
-	// and blocks recreation). Other containers are left running.
-	rmCmd := exec.Command("docker", "rm", "-f", "doit-web-build")
-	rmOut, _ := rmCmd.CombinedOutput()
-	log.Printf("doit-web-build rm: %s", rmOut)
-
-	// Step 3: Bring up only the app services we built. Infra services
-	// (postgres, rabbitmq, caddy) are already running and use host bind
-	// mounts (e.g. Caddyfile) that aren't available inside the deployer.
-	upArgs := append([]string{"compose", "-p", projectName, "-f", composeFile, "up", "-d"}, services...)
-	composeCmd := exec.Command("docker", upArgs...)
-	composeCmd.Dir = repoDir
-	composeOut, err := composeCmd.CombinedOutput()
-	if err != nil {
-		log.Printf("docker compose failed: %s\n%s", err, composeOut)
-		return
+	if reply[0] != 'A' && reply[0] != 'B' {
+		return 0, fmt.Errorf("unexpected worker reply")
 	}
-	log.Printf("deploy completed: %s", composeOut)
+	return reply[0], nil
 }
 
 func verifySignature(body []byte, sigHeader string) bool {

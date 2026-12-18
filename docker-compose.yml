@@ -7,9 +7,19 @@ x-logging: &default-logging
     max-file: "${LOG_MAX_FILE:-5}"
     tag: "{{.Name}}"
 
+x-restricted: &restricted
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
 networks:
   doit:
     driver: bridge
+  edge:
+  webhook:
+    internal: true
+  # Separate bridge for Git egress. No peers or published ports.
+  deployment:
 
 volumes:
   postgres_data:
@@ -17,6 +27,7 @@ volumes:
   caddy_config:
   rabbitmq_data:
   web_dist:
+  deploy_requests:
 
 services:
   # ---------------------------------------------------------------------------
@@ -48,6 +59,7 @@ services:
   # Go API — REST + WebSocket on :8080
   # ---------------------------------------------------------------------------
   doit-api:
+    <<: *restricted
     build:
       context: ./api
       dockerfile: Dockerfile
@@ -56,13 +68,34 @@ services:
     logging: *default-logging
     networks:
       - doit
+      - edge
     ports:
       - "127.0.0.1:8080:8080"
-    env_file:
-      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-console}
+      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-10}
+      DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-5}
+      DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-5m}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-15s}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_EXPIRY_HOURS: ${JWT_EXPIRY_HOURS:-72}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      DEV_MODE: ${DEV_MODE:-false}
+      FRONTEND_URL: ${FRONTEND_URL:-/}
+      SECURE_COOKIES: ${SECURE_COOKIES:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      ICAL_BASE_URL: ${ICAL_BASE_URL:-}
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      RABBITMQ_PUBLISH_TIMEOUT: ${RABBITMQ_PUBLISH_TIMEOUT:-5s}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-admin@localhost}
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,10 +126,15 @@ services:
     image: caddy:2-alpine
     container_name: doit-caddy
     init: true
+    # Keep access to existing TLS volumes and privileged HTTP(S) ports.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
     logging: *default-logging
     networks:
-      - doit
+      - edge
+      - webhook
     environment:
       DOMAIN: ${DOMAIN:-localhost}
     ports:
@@ -148,6 +186,7 @@ services:
   # Projection Worker — consumes all events, updates read models
   # ---------------------------------------------------------------------------
   worker:
+    <<: *restricted
     build:
       context: ./api
       dockerfile: Dockerfile
@@ -158,9 +197,9 @@ services:
     logging: *default-logging
     networks:
       - doit
-    env_file:
-      - .env
     environment:
+      PROJECTION_RETRY_MAX: ${PROJECTION_RETRY_MAX:-5}
+      PROJECTION_RETRY_DELAY: ${PROJECTION_RETRY_DELAY:-2s}
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
     depends_on:
@@ -173,6 +212,7 @@ services:
   # Recurring Worker — creates next task occurrence on completion
   # ---------------------------------------------------------------------------
   worker-recurring:
+    <<: *restricted
     build:
       context: ./api
       dockerfile: Dockerfile
@@ -183,8 +223,6 @@ services:
     logging: *default-logging
     networks:
       - doit
-    env_file:
-      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -198,6 +236,7 @@ services:
   # Reminder Worker — morning digest + per-task due-time push notifications
   # ---------------------------------------------------------------------------
   worker-reminder:
+    <<: *restricted
     build:
       context: ./api
       dockerfile: Dockerfile
@@ -208,8 +247,6 @@ services:
     logging: *default-logging
     networks:
       - doit
-    env_file:
-      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY}
@@ -223,21 +260,43 @@ services:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
-  # Deploy Webhook — receives GitHub webhooks, runs docker compose rebuild
+  # Keep the existing Caddy upstream. Only the worker has Docker access.
   # ---------------------------------------------------------------------------
   deployer:
+    <<: *restricted
     build:
       context: ./deploy
-      dockerfile: Dockerfile
+      target: receiver
     container_name: doit-deployer
     restart: unless-stopped
     logging: *default-logging
     networks:
-      - doit
+      - webhook
+    depends_on:
+      - deploy-worker
     environment:
       DEPLOY_WEBHOOK_SECRET: ${DEPLOY_WEBHOOK_SECRET:-}
-      REPO_DIR: /repo
       WEBHOOK_PORT: "9000"
     volumes:
+      - deploy_requests:/run/deploy:ro
+
+  deploy-worker:
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    build:
+      context: ./deploy
+      target: worker
+    container_name: doit-deploy-worker
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - deployment
+    environment:
+      DEPLOY_ENABLED: ${DEPLOY_WEBHOOK_SECRET:+true}
+      DEPLOY_TIMEOUT: ${DEPLOY_TIMEOUT:-30m}
+      GIT_TERMINAL_PROMPT: "0"
+    volumes:
+      - deploy_requests:/run/deploy
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/repo:rw
