@@ -56,18 +56,61 @@ func validateSameAggregate(events []Event) error {
 	}
 	aggregateID := events[0].AggregateID
 	for _, e := range events[1:] {
-		if e.AggregateID != aggregateID {
-			return fmt.Errorf("eventstore: all events must belong to the same aggregate")
+		if e.AggregateID != aggregateID || e.UserID != events[0].UserID {
+			return fmt.Errorf("eventstore: all events must belong to the same aggregate and user")
 		}
+	}
+	return nil
+}
+
+// SyncPosition returns the inclusive end of a delivered batch at the
+// millisecond precision of the wire cursor. For legacy microsecond events
+// resume just before counter zero of the next millisecond.
+func SyncPosition(timestamp time.Time, counter int) (time.Time, int) {
+	if !timestamp.Equal(timestamp.Truncate(time.Millisecond)) {
+		return timestamp.Truncate(time.Millisecond).Add(time.Millisecond), -1
+	}
+	return timestamp, counter
+}
+
+// orderForSync gives the API and recurring worker a shared per-user HLC.
+// Both can timestamp a command before another writer commits. Serialise just
+// the append, then read the last committed HLC in a fresh READ COMMITTED
+// statement. A pull can now safely resume after its last visible event.
+func orderForSync(ctx context.Context, tx pgx.Tx, events []Event) error {
+	userID := events[0].UserID
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, userID.String()); err != nil {
+		return fmt.Errorf("locking user event stream: %w", err)
+	}
+	var last time.Time
+	var counter int
+	err := tx.QueryRow(ctx, `SELECT timestamp, counter FROM events
+		WHERE user_id = $1 ORDER BY timestamp DESC, counter DESC LIMIT 1`, userID).Scan(&last, &counter)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("reading last event clock: %w", err)
+	}
+
+	last, counter = SyncPosition(last, counter)
+	for i := range events {
+		e := &events[i]
+		e.Timestamp = e.Timestamp.Truncate(time.Millisecond)
+		if e.Timestamp.Before(last) || (e.Timestamp.Equal(last) && e.Counter <= counter) {
+			e.Timestamp, e.Counter = last, counter+1
+		}
+		last, counter = e.Timestamp, e.Counter
 	}
 	return nil
 }
 
 // AppendTx inserts events into an existing transaction.
 // Used by the transactional outbox pattern where events and outbox rows
-// must be committed atomically.
+// must be committed atomically. Updates the slice in place so the outbox
+// carries exactly the HLCs stored in the event log.
 func (s *Store) AppendTx(ctx context.Context, tx pgx.Tx, events []Event) error {
 	if err := validateSameAggregate(events); err != nil {
+		return err
+	}
+	if err := orderForSync(ctx, tx, events); err != nil {
 		return err
 	}
 	for _, e := range events {

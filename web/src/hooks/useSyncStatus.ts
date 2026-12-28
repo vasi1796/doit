@@ -20,13 +20,21 @@ export function useSyncStatus() {
     }
   }, [])
 
-  // Listen for custom sync events dispatched by the sync engine
+  // Keep short background polls invisible on both mobile and desktop.
   useEffect(() => {
-    const onSyncStart = () => setSyncing(true)
-    const onSyncEnd = () => setSyncing(false)
+    let timer: ReturnType<typeof setTimeout>
+    const onSyncStart = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => setSyncing(true), 500)
+    }
+    const onSyncEnd = () => {
+      clearTimeout(timer)
+      setSyncing(false)
+    }
     window.addEventListener('sync:start', onSyncStart)
     window.addEventListener('sync:end', onSyncEnd)
     return () => {
+      clearTimeout(timer)
       window.removeEventListener('sync:start', onSyncStart)
       window.removeEventListener('sync:end', onSyncEnd)
     }

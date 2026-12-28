@@ -1,5 +1,5 @@
 import { db, TASK_LWW_FIELDS } from './database'
-import type { FieldHLC } from './database'
+import type { FieldHLC, SyncCursor } from './database'
 import type { Table, UpdateSpec } from 'dexie'
 import { clock } from './clock'
 import { compare, type HLCTimestamp } from '../hlc/hlc'
@@ -130,42 +130,42 @@ interface RemoteEvent {
 }
 
 /**
- * Merge remote events from the server into local IndexedDB.
- * Uses LWW (Last-Writer-Wins) — the event is applied only if its HLC
- * timestamp is newer than the local record's updated_at.
- * Returns false if any event failed to apply, so the caller must not advance
- * the sync cursor past this batch.
+ * Commit a pull as one change so live queries never see intermediate history.
+ * A failed write aborts the entire batch and leaves the cursor for redelivery.
  */
-export async function mergeRemoteEvents(events: RemoteEvent[]): Promise<boolean> {
-  let allApplied = true
-  for (const event of events) {
-    // Update client HLC so future local ops are causally after these events
-    const eventHLC: HLCTimestamp = {
-      time: new Date(event.timestamp).getTime(),
-      counter: event.counter,
-    }
-    clock.update(eventHLC)
-
-    try {
-      await applyEvent(event)
-    } catch (err) {
-      console.warn('merge-events: failed to apply event', event.event_type, event.id, err)
-      allApplied = false
-    }
+export async function mergeRemoteEvents(events: RemoteEvent[], previous?: SyncCursor): Promise<boolean> {
+  try {
+    await db.transaction('rw', [db.tasks, db.lists, db.labels, db.subtasks, db.taskLabels], async () => {
+      // A legacy wall-clock cursor may have skipped whole worker-created tasks.
+      // Replay their history once, without reapplying old edits to existing rows.
+      const repair = previous && !previous.eventCursor && previous.hlcTime > 0
+        ? {
+            boundary: { time: previous.hlcTime, counter: previous.hlcCounter },
+            existing: new Set(await db.tasks.toCollection().primaryKeys()),
+          }
+        : null
+      for (const event of events) {
+        const hlc = { time: Date.parse(event.timestamp), counter: event.counter }
+        if (repair && compare(hlc, repair.boundary) <= 0) {
+          if (event.aggregate_type !== 'task' || repair.existing.has(event.aggregate_id)) continue
+        }
+        clock.update(hlc)
+        await applyEvent(event, hlc)
+      }
+    })
+    return true
+  } catch (err) {
+    console.warn('merge-events: failed to apply batch', err)
+    return false
   }
-  return allApplied
 }
 
 const CREATE_ECHO_EXCLUDED = ['is_completed', 'is_deleted', 'recurrence_rule']
 
-async function applyEvent(event: RemoteEvent): Promise<void> {
+async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<void> {
   const aggId = event.aggregate_id
   const data = event.data
   const updatedAt = event.timestamp
-  const eventHLC: HLCTimestamp = {
-    time: new Date(event.timestamp).getTime(),
-    counter: event.counter,
-  }
 
   switch (event.event_type) {
     // ---- Task events ----

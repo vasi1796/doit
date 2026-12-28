@@ -757,3 +757,35 @@ func TestSyncMalformedDataDoesNotPanic(t *testing.T) {
 		t.Fatalf("status = %d, want 200 (should not panic)", w.Code)
 	}
 }
+
+func TestSyncPullCursor(t *testing.T) {
+	previous := syncCursor{HLCTime: 1000, HLCCounter: 2}
+	for _, tc := range []struct {
+		name   string
+		loader mockSyncEventLoader
+		want   syncCursor
+	}{
+		{"idle", mockSyncEventLoader{}, previous},
+		{"failed read", mockSyncEventLoader{err: context.Canceled}, previous},
+		{"same millisecond", mockSyncEventLoader{events: []eventstore.Event{
+			{Timestamp: time.UnixMilli(1000), Counter: 3},
+			{Timestamp: time.UnixMilli(1000), Counter: 4},
+		}}, syncCursor{HLCTime: 1000, HLCCounter: 4}},
+		{"legacy microseconds", mockSyncEventLoader{events: []eventstore.Event{
+			{Timestamp: time.UnixMicro(1000123)},
+		}}, syncCursor{HLCTime: 1001, HLCCounter: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestSyncHandler(&mockSyncCommander{})
+			h.store = &tc.loader
+			w := doSyncRequest(t, h, uuid.New(), syncRequest{Cursor: &previous})
+			var resp syncResponse
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Cursor != tc.want || len(resp.Events) != len(tc.loader.events) {
+				t.Fatalf("got cursor %+v and %d events, want %+v and %d events", resp.Cursor, len(resp.Events), tc.want, len(tc.loader.events))
+			}
+		})
+	}
+}

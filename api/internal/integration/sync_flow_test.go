@@ -14,7 +14,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vasi1796/doit/internal/auth"
+	"github.com/vasi1796/doit/internal/domain"
+	"github.com/vasi1796/doit/internal/eventstore"
 	"github.com/vasi1796/doit/internal/handler"
+	"github.com/vasi1796/doit/internal/hlc"
 	"github.com/vasi1796/doit/internal/projection"
 )
 
@@ -117,5 +120,70 @@ func TestSyncPushFlow(t *testing.T) {
 	}
 	if readDueDate == nil || readDueDate.Format("2006-01-02") != dueDate {
 		t.Errorf("due_date = %v, want %s", readDueDate, dueDate)
+	}
+}
+
+func TestSyncPullAfterBatchedRecurringCompletions(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock,
+		projection.NewSnapshotWriter(h.pool, h.logger), h.pool, h.logger)
+	type cursor struct {
+		Time    int64 `json:"hlc_time"`
+		Counter int   `json:"hlc_counter"`
+	}
+	var since cursor
+	sync := func(ops []map[string]any) []eventstore.Event {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"operations": ops, "cursor": since})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", bytes.NewReader(body))
+		rr := httptest.NewRecorder()
+		syncHandler.Sync(rr, req.WithContext(auth.WithUserID(ctx, h.userID)))
+		var resp struct {
+			Cursor cursor             `json:"cursor"`
+			Events []eventstore.Event `json:"events"`
+			Failed []int              `json:"failed_ops"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || rr.Code != http.StatusOK || len(resp.Failed) != 0 {
+			t.Fatalf("sync failed: %v, status %d, failed ops %v", err, rr.Code, resp.Failed)
+		}
+		since = resp.Cursor
+		return resp.Events
+	}
+
+	var ops []map[string]any
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for _, title := range []string{"Plants", "Bins"} {
+		id := uuid.New()
+		if err := h.cmdHandler.CreateTask(ctx, domain.CreateTask{
+			TaskID: id, UserID: h.userID, Title: title, Position: title,
+			DueDate: &now, RecurrenceRule: domain.RecurrenceDaily,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, map[string]any{
+			"type": "CompleteTask", "aggregate_id": id, "hlc_time": now.Add(time.Second).UnixMilli(),
+		})
+	}
+	sync(nil)
+	sync(ops)
+	h.flushOutbox(t)
+	// The worker has its own clock, behind the API's client-adjusted HLC.
+	h.cmdHandler = domain.NewCommandHandler(h.store, h.pool, hlc.NewWithSource(func() time.Time { return now }))
+	h.drainRecurring(t)
+	got := sync(nil)
+	if len(got) != 4 {
+		t.Fatalf("pull returned %d events, want both next occurrences and recurrence rules", len(got))
+	}
+	for i := 0; i < len(got); i += 2 {
+		if got[i].EventType != eventstore.EventTaskCreated || got[i+1].EventType != eventstore.EventTaskRecurrenceUpdated || got[i].AggregateID != got[i+1].AggregateID {
+			t.Fatalf("missing create/rule pair at %d", i)
+		}
+	}
+	if more := sync(nil); len(more) != 0 {
+		t.Fatalf("idle poll replayed %d events", len(more))
 	}
 }

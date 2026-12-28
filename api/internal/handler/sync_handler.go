@@ -163,25 +163,24 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 		h.saveSnapshot(r.Context(), op.Type, aggID, userID)
 	}
 
-	// Build response with current server HLC as new cursor
-	serverNow := h.clock.Now()
-	resp := syncResponse{
-		Cursor: syncCursor{
-			HLCTime:    serverNow.Time.UnixMilli(),
-			HLCCounter: serverNow.Counter,
-		},
-		Events:    []eventstore.Event{},
-		FailedOps: failedOps,
-	}
-
-	// If client sent a cursor, include events since that point (for pull)
-	if req.Cursor != nil {
+	resp := syncResponse{Events: []eventstore.Event{}, FailedOps: failedOps}
+	if req.Cursor == nil {
+		// Legacy push-only requests do not ask for an event history.
+		now := h.clock.Now()
+		resp.Cursor = syncCursor{HLCTime: now.Time.UnixMilli(), HLCCounter: now.Counter}
+	} else {
+		// Acknowledge successful pushes even if the pull fails, but never
+		// advance past events the client did not receive.
+		resp.Cursor = *req.Cursor
 		since := time.UnixMilli(req.Cursor.HLCTime)
 		events, err := h.store.LoadByUserSince(r.Context(), userID, since, req.Cursor.HLCCounter)
 		if err != nil {
 			h.logger.Error().Err(err).Msg("sync: failed to load events for pull")
-		} else {
+		} else if len(events) > 0 {
 			resp.Events = events
+			last := events[len(events)-1]
+			stamp, counter := eventstore.SyncPosition(last.Timestamp, last.Counter)
+			resp.Cursor = syncCursor{HLCTime: stamp.UnixMilli(), HLCCounter: counter}
 		}
 	}
 

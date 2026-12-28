@@ -290,3 +290,53 @@ body {
   0% { transform: scaleX(0.92) scaleY(0.85); opacity: 0; }
   100% { transform: scaleX(1) scaleY(1); opacity: 1; }
 }
+
+/* Draw the app mark in two strokes, then let the tick settle. The default
+   SVG is complete and still for people who prefer reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .loading-mark {
+    --cycle: 2s;
+    animation: loading-pop var(--cycle) ease-in-out infinite;
+  }
+
+  .loading-mark::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    border: 2px solid var(--color-accent);
+    animation: loading-ripple var(--cycle) ease-out infinite;
+  }
+
+  .loading-ring, .loading-tick {
+    stroke-dasharray: 1;
+    animation: loading-draw var(--cycle) ease-in-out infinite;
+  }
+
+  .loading-tick { animation-name: loading-check; }
+
+  @keyframes loading-draw {
+    0% { stroke-dashoffset: 1; opacity: 1; }
+    42%, 85% { stroke-dashoffset: 0; opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 0; }
+  }
+
+  @keyframes loading-check {
+    0%, 35% { stroke-dashoffset: 1; opacity: 0; }
+    40% { opacity: 1; }
+    55%, 85% { stroke-dashoffset: 0; opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 0; }
+  }
+
+  @keyframes loading-pop {
+    0%, 40%, 70%, 100% { transform: scale(1); }
+    49% { transform: scale(0.96); }
+    57% { transform: scale(1.05); }
+  }
+
+  @keyframes loading-ripple {
+    0%, 51% { opacity: 0; transform: scale(1); }
+    55% { opacity: 0.32; }
+    85%, 100% { opacity: 0; transform: scale(1.55); }
+  }
+}

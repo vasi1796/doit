@@ -172,7 +172,7 @@ describe('cursor persistence', () => {
     fetchResolvers[0](eventsResponse)
     await run
 
-    expect(cursorPutSpy).toHaveBeenCalledWith({ key: 'cursor', hlcTime: 5, hlcCounter: 1 })
+    expect(cursorPutSpy).toHaveBeenCalledWith({ key: 'cursor', eventCursor: true, hlcTime: 5, hlcCounter: 1 })
     // Ordering is the invariant: a cursor written first would mark events as
     // consumed before they are applied, so a crash in between loses them.
     expect(vi.mocked(mergeRemoteEvents).mock.invocationCallOrder[0])

@@ -40,12 +40,9 @@ export class SyncEngine {
   start(): void {
     this.stopped = false
     document.addEventListener('visibilitychange', this.handleVisibility)
-    // Short delay before first sync, then periodic polling
-    this.timerId = setTimeout(() => {
-      this.sync().finally(() => this.scheduleNext())
-    }, 2_000)
-    // Connect WebSocket for real-time push
     this.connectWS()
+    // Catch up as soon as the local seed is ready.
+    void this.sync().finally(() => this.scheduleNext())
   }
 
   stop(): void {
@@ -112,9 +109,10 @@ export class SyncEngine {
           hlc_time: op.hlcTime,
           hlc_counter: op.hlcCounter,
         })),
-        cursor: cursor
+        // First pull after seeding or upgrading also repairs missed creates.
+        cursor: cursor?.eventCursor
           ? { hlc_time: cursor.hlcTime, hlc_counter: cursor.hlcCounter }
-          : null,
+          : { hlc_time: 0, hlc_counter: 0 },
       }
 
       const res = await fetch('/api/v1/sync', {
@@ -147,6 +145,7 @@ export class SyncEngine {
       }
 
       const result = await res.json()
+      if (this.halted) return
 
       const failedIndices = new Set<number>(result.failed_ops ?? [])
 
@@ -189,15 +188,15 @@ export class SyncEngine {
         }
       }
 
-      let allApplied = true
-      if (result.events && result.events.length > 0) {
-        allApplied = await mergeRemoteEvents(result.events)
+      // An empty pull (including a server-side read failure) cannot
+      // confirm that a legacy cursor has been repaired.
+      if (!result.events?.length || this.halted) {
+        this.resetBackoff()
+        return
       }
 
-      if (!allApplied) {
-        // Leave the cursor behind so the failed events are redelivered on the
-        // next pull — merge is idempotent, so re-applying the others is safe.
-        // Advancing here would skip them forever (silent replica divergence).
+      if (!await mergeRemoteEvents(result.events, cursor)) {
+        // Retry the whole batch from the same cursor on the next pull.
         if (!this.mergeFailureNotified) {
           this.mergeFailureNotified = true
           this.notify?.('Some changes from another device could not be applied — retrying')
@@ -207,9 +206,10 @@ export class SyncEngine {
       }
       this.mergeFailureNotified = false
 
-      if (result.cursor) {
+      if (result.cursor && !this.halted) {
         await db.syncState.put({
           key: 'cursor',
+          eventCursor: true,
           hlcTime: result.cursor.hlc_time,
           hlcCounter: result.cursor.hlc_counter,
         })
@@ -303,6 +303,7 @@ export class SyncEngine {
   }
 
   private scheduleNext(): void {
+    if (this.stopped) return
     const jitter = Math.round((Math.random() - 0.5) * 2 * JITTER_RANGE)
     this.timerId = setTimeout(() => {
       this.sync().finally(() => this.scheduleNext())

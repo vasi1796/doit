@@ -1,0 +1,173 @@
+import { test, expect } from '@playwright/test'
+import { mockApiEmpty } from './helpers/mock-api'
+
+test.use({ timezoneId: 'UTC' })
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
+})
+
+test('a pull shows only the final state of a task', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  const events = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i), aggregate_id: 'task', aggregate_type: 'task', user_id: 'e2e-user',
+    event_type: i === 0 ? 'TaskCreated' : 'TaskTitleUpdated',
+    data: { title: i === 59 ? 'Final title' : 'Intermediate title', position: 'a' },
+    timestamp: new Date(1000 + i).toISOString(), counter: 0, version: i + 1,
+  }))
+  await page.route('**/api/v1/sync', route => route.fulfill({
+    json: { events, cursor: { hlc_time: 1059, hlc_counter: 0 } },
+  }))
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('main')?.textContent?.includes('Intermediate title')) {
+        document.documentElement.dataset.intermediate = 'visible'
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true })
+  })
+  await page.goto('/inbox')
+  await expect(page.getByText('Final title')).toBeVisible()
+  await expect(page.locator('html')).not.toHaveAttribute('data-intermediate', 'visible')
+})
+
+test('missed occurrences are recovered and new ones appear on the completing device', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.clock.setFixedTime(new Date('2026-03-10T12:00:00Z'))
+  const today = '2026-03-10'
+  const tomorrow = '2026-03-11'
+  const names = ['Plants', 'Bins']
+  const rows = page.getByTestId('task-row')
+  const seed = {
+    id: 'cached', title: 'Cached task', position: 'a', priority: 0, is_completed: false,
+    is_deleted: false, created_at: new Date(1000).toISOString(), updated_at: new Date(5000).toISOString(),
+  }
+  let releaseSeed!: () => void
+  const waiting = new Promise<void>(resolve => { releaseSeed = resolve })
+  await page.route('**/api/v1/tasks?is_completed=false', async route => {
+    await waiting
+    await route.fulfill({ json: [seed] })
+  })
+  function occurrences(date: string, time: number) {
+    return names.flatMap((title, i) => {
+      const base = {
+        aggregate_type: 'task', aggregate_id: title + date, user_id: 'e2e-user',
+        timestamp: new Date(time).toISOString(),
+      }
+      return [
+        { ...base, id: 'create' + base.aggregate_id, event_type: 'TaskCreated', counter: 2 * i,
+          version: 1, data: { title, due_date: date, position: title } },
+        { ...base, id: 'rule' + base.aggregate_id, event_type: 'TaskRecurrenceUpdated', counter: 2 * i + 1,
+          version: 2, data: { recurrence_rule: 'daily' } },
+      ]
+    })
+  }
+
+  const completed = new Set<string>()
+  let ping!: () => void
+  await page.routeWebSocket('**/api/v1/ws', ws => {
+    ping = () => ws.send(JSON.stringify({ type: 'sync' }))
+  })
+  let workerReady = false
+  await page.route('**/api/v1/sync', async route => {
+    const { operations, cursor } = route.request().postDataJSON()
+    for (const op of operations) {
+      if (op.type === 'CompleteTask') completed.add(op.aggregate_id)
+    }
+    if (cursor.hlc_time === 0) {
+      await route.fulfill({ json: {
+        events: [...occurrences(today, 2000), {
+          id: 'old', aggregate_type: 'task', aggregate_id: seed.id, event_type: 'TaskTitleUpdated',
+          data: { title: 'Old title' }, timestamp: new Date(3000).toISOString(), counter: 0, version: 2,
+        }],
+        cursor: { hlc_time: 3000, hlc_counter: 0 },
+      } })
+    } else if (workerReady && cursor.hlc_time === 3000) {
+      await route.fulfill({ json: {
+        events: occurrences(tomorrow, 6000), cursor: { hlc_time: 6000, hlc_counter: 3 },
+      } })
+    } else {
+      await route.fulfill({ json: { events: [], cursor } })
+    }
+  })
+
+  await page.goto('/inbox')
+  await expect(page.getByText('Loading tasks…')).toBeVisible()
+  await expect(page.getByText('Your inbox is clear')).toHaveCount(0)
+  releaseSeed()
+  await expect(rows).toHaveCount(3)
+  await expect(page.getByText(seed.title)).toBeVisible()
+  for (const name of names) {
+    await rows.filter({ hasText: name }).getByRole('button', { name: 'Mark complete' }).click()
+  }
+  await expect.poll(() => [...completed].sort()).toEqual(names.map(name => name + today).sort())
+  await expect(rows).toHaveCount(1)
+  workerReady = true
+  ping()
+  await expect(rows).toHaveCount(3)
+  for (const name of names) {
+    const next = rows.filter({ hasText: name })
+    await expect(next).toContainText('daily')
+    await expect(next).toContainText('Tomorrow')
+  }
+})
+
+test('a failed batch rolls back before the next pull retries it', async ({ page }) => {
+  await mockApiEmpty(page)
+  let ping!: () => void
+  await page.routeWebSocket('**/api/v1/ws', ws => {
+    ping = () => ws.send(JSON.stringify({ type: 'sync' }))
+  })
+  const create = {
+    id: 'create', aggregate_type: 'task', aggregate_id: 'task', event_type: 'TaskCreated',
+    data: { title: 'Batch task', position: 'a' }, timestamp: new Date(1000).toISOString(), counter: 0,
+  }
+  let retry = false
+  await page.route('**/api/v1/sync', route => {
+    const { cursor } = route.request().postDataJSON()
+    const events = cursor.hlc_time === 0 ? [create, {
+      ...create, id: 'rename', event_type: 'TaskTitleUpdated', counter: 1,
+      data: retry ? { title: 'Recovered task' } : null,
+    }] : []
+    return route.fulfill({ json: { events, cursor: { hlc_time: 1000, hlc_counter: 1 } } })
+  })
+  await page.goto('/inbox')
+  await expect(page.getByText(/could not be applied/)).toBeVisible()
+  await expect(page.getByText('Batch task')).toHaveCount(0)
+  retry = true
+  ping()
+  await expect(page.getByText('Recovered task')).toBeVisible()
+})
+
+test('the launch mark animates only during a cold start and respects reduced motion', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/lists', async route => {
+    await waiting
+    await route.fulfill({ json: [] })
+  })
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/inbox')
+  const status = page.getByRole('status').filter({ hasText: 'Loading tasks…' })
+  const mark = page.locator('.loading-mark')
+  await expect(status).toBeVisible()
+  await expect(mark.locator('.loading-ring')).toHaveCSS('animation-name', 'loading-draw')
+  await expect(mark.locator('.loading-tick')).toHaveCSS('animation-name', 'loading-check')
+
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' })
+  await expect.poll(() => mark.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(mark.locator('.loading-tick')).toBeVisible()
+  await expect(status).toBeVisible()
+  release()
+  await expect(page.getByText('Your inbox is clear')).toBeVisible()
+  await expect(status).toHaveCount(0)
+
+  // Cached tasks are usable while the network is still catching up.
+  await page.route('**/auth/me', route => route.abort())
+  await page.reload()
+  await expect(page.getByText('Your inbox is clear')).toBeVisible()
+  await expect(mark).toHaveCount(0)
+})

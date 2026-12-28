@@ -16,7 +16,7 @@ export interface TaskFilter {
 export function useTasks(filter: TaskFilter = {}) {
   const { completed, deleted, inbox, listId, labelId } = filter
 
-  const tasks = useLiveQuery(async () => {
+  async function readTasks() {
     let collection = db.tasks.filter((t) => t.is_deleted === (deleted === true))
     if (deleted !== true && completed !== undefined) {
       collection = collection.and((t) => t.is_completed === completed)
@@ -51,7 +51,15 @@ export function useTasks(filter: TaskFilter = {}) {
         return { ...task, subtasks, labels } as Task
       })
     )
-  }, [completed, deleted, inbox, listId, labelId])
+  }
+
+  // Dexie subscribes after the first read resolves. Keep the joins in the
+  // same transaction so a sync cannot commit between reading the task rows
+  // and finishing their labels and subtasks, leaving the view stale.
+  const tasks = useLiveQuery(
+    () => db.transaction('r', [db.tasks, db.subtasks, db.taskLabels, db.labels], readTasks),
+    [completed, deleted, inbox, listId, labelId],
+  )
 
   return {
     tasks: tasks ?? [],
