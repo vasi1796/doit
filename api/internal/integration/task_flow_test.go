@@ -3,12 +3,14 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/vasi1796/doit/internal/broker"
 	"github.com/vasi1796/doit/internal/domain"
@@ -137,11 +139,11 @@ func TestRecurringTaskFlow(t *testing.T) {
 	}
 
 	// Set recurrence rule
-	err = h.cmdHandler.UpdateTaskRecurrence(ctx, taskID, h.userID, domain.UpdateTaskRecurrence{
-		RecurrenceRule: domain.RecurrenceWeekly,
+	err = h.cmdHandler.UpdateTask(ctx, taskID, h.userID, domain.UpdateTask{
+		Recurrence: &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceWeekly},
 	})
 	if err != nil {
-		t.Fatalf("UpdateTaskRecurrence: %v", err)
+		t.Fatalf("setting task recurrence: %v", err)
 	}
 
 	// Add label to task
@@ -351,6 +353,92 @@ func TestRecurringAfterListAndLabelDeletion(t *testing.T) {
 	}
 	if agg.ListID() != nil || len(agg.Labels()) != 1 || agg.Labels()[0] != keep {
 		t.Fatal("next occurrence should be in Inbox with only the active label")
+	}
+}
+
+type interruptedOutbox struct {
+	domain.EventStore
+	err error
+}
+
+func (s interruptedOutbox) InsertOutbox(ctx context.Context, tx pgx.Tx, events []eventstore.Event) error {
+	if err := s.EventStore.InsertOutbox(ctx, tx, events[:1]); err != nil {
+		return err
+	}
+	return s.err
+}
+
+func TestTaskPatchRetryAfterOutboxFailure(t *testing.T) {
+	h := setupHarness(t)
+	ctx := t.Context()
+	id := uuid.New()
+	if err := h.cmdHandler.CreateTask(ctx, domain.CreateTask{
+		TaskID: id, UserID: h.userID, Title: "Draft", Position: "a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	firstID := uuid.New()
+	ctx = domain.WithSyncEventID(ctx, firstID)
+	date := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	dueTime := "09:30"
+	patch := domain.UpdateTask{
+		Title:       &domain.UpdateTaskTitle{Title: "Edited"},
+		Description: &domain.UpdateTaskDescription{Description: "Notes"},
+		Priority:    &domain.UpdateTaskPriority{Priority: domain.PriorityHigh},
+		DueDate:     &domain.UpdateTaskDueDate{DueDate: &date},
+		DueTime:     &domain.UpdateTaskDueTime{DueTime: &dueTime},
+		Recurrence:  &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceWeekly},
+		Reorder:     &domain.ReorderTask{Position: "b"},
+	}
+
+	// Interrupt the write after the first outbox row. Retrying with the same
+	// event ID must succeed without leaving any part of the first attempt.
+	interruption := errors.New("outbox interrupted")
+	broken := domain.NewCommandHandler(interruptedOutbox{h.store, interruption}, h.pool, h.clock)
+	if err := broken.UpdateTask(ctx, id, h.userID, patch); !errors.Is(err, interruption) {
+		t.Fatalf("first update returned %v, want the outbox interruption", err)
+	}
+	if err := h.cmdHandler.UpdateTask(ctx, id, h.userID, patch); err != nil {
+		t.Fatal(err)
+	}
+
+	// A sync reader and an outbox consumer must see the same ordered edit.
+	want := []eventstore.EventType{
+		eventstore.EventTaskCreated, eventstore.EventTaskTitleUpdated,
+		eventstore.EventTaskDescriptionUpdated, eventstore.EventTaskPriorityUpdated,
+		eventstore.EventTaskDueDateUpdated, eventstore.EventTaskDueTimeUpdated,
+		eventstore.EventTaskRecurrenceUpdated, eventstore.EventTaskReordered,
+	}
+	events, err := h.store.LoadByUserSince(ctx, h.userID, time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	rows, err := h.store.ClaimOutbox(ctx, tx, len(want)+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != len(want) || len(rows) != len(want) {
+		t.Fatalf("got %d events and %d outbox rows, want %d each", len(events), len(rows), len(want))
+	}
+	if events[1].ID != firstID {
+		t.Fatal("first update event did not retain the supplied ID")
+	}
+	for i, kind := range want {
+		e, row := events[i], rows[i]
+		if e.EventType != kind || e.Version != i+1 || e.AggregateID != id {
+			t.Fatalf("event %d = %s v%d, want %s v%d on the edited task", i, e.EventType, e.Version, kind, i+1)
+		}
+		if row.EventID != e.ID || row.EventType != kind || row.Version != e.Version ||
+			row.UserID != h.userID || row.AggregateID != id || row.AggregateType != e.AggregateType ||
+			!row.Timestamp.Equal(e.Timestamp) || row.Counter != e.Counter || !bytes.Equal(row.Data, e.Data) {
+			t.Errorf("outbox row %d differs from %s v%d", i, kind, e.Version)
+		}
 	}
 }
 
