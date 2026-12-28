@@ -138,3 +138,36 @@ test('a failed batch rolls back before the next pull retries it', async ({ page 
   ping()
   await expect(page.getByText('Recovered task')).toBeVisible()
 })
+
+test('the launch mark animates only during a cold start and respects reduced motion', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/lists', async route => {
+    await waiting
+    await route.fulfill({ json: [] })
+  })
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/inbox')
+  const status = page.getByRole('status').filter({ hasText: 'Loading tasks…' })
+  const mark = page.locator('.loading-mark')
+  await expect(status).toBeVisible()
+  await expect(mark.locator('.loading-ring')).toHaveCSS('animation-name', 'loading-draw')
+  await expect(mark.locator('.loading-tick')).toHaveCSS('animation-name', 'loading-check')
+
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' })
+  await expect.poll(() => mark.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(mark.locator('.loading-tick')).toBeVisible()
+  await expect(status).toBeVisible()
+  release()
+  await expect(page.getByText('Your inbox is clear')).toBeVisible()
+  await expect(status).toHaveCount(0)
+
+  // Cached tasks are usable while the network is still catching up.
+  await page.route('**/auth/me', route => route.abort())
+  await page.reload()
+  await expect(page.getByText('Your inbox is clear')).toBeVisible()
+  await expect(mark).toHaveCount(0)
+})

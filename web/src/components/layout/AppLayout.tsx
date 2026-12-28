@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Sidebar } from './Sidebar'
 import { BottomNav } from './BottomNav'
@@ -14,6 +14,7 @@ import { ensureDbOwner, OwnerCheckError } from '../../db/ensure-owner'
 import { SyncEngine } from '../../db/sync-engine'
 import { setSyncEngine } from '../../db/sync-instance'
 import { useToast } from '../common/Toast'
+import { TaskLoadingScreen } from '../common/TaskLoadingScreen'
 import { InstallBanner } from '../common/InstallBanner'
 import { toDateStr, todayStr } from '../../utils/date'
 import { SearchOverlay } from '../common/SearchOverlay'
@@ -234,15 +235,22 @@ export function AppLayout() {
     }
   }, [toast])
 
-  if (!cached && boot !== 'ready') {
-    if (cached === undefined && boot === 'loading') return null
+  if (!cached && boot === 'paused') {
     return (
       <main className="grid min-h-screen place-items-center text-sm text-text-secondary">
-        <span role="status">{boot === 'paused' ? 'Sync paused. Reload to retry.' : 'Loading tasks…'}</span>
+        <span role="status">Sync paused. Reload to retry.</span>
       </main>
     )
   }
-  return <TaskLayout />
+  const ready = cached || boot === 'ready'
+  return (
+    <>
+      {ready && <TaskLayout />}
+      <AnimatePresence>
+        {!ready && cached === false && <TaskLoadingScreen />}
+      </AnimatePresence>
+    </>
+  )
 }
 
 function TaskLayout() {
