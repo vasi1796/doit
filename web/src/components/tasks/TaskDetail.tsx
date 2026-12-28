@@ -23,19 +23,54 @@ interface TaskDetailProps {
   variant?: 'modal' | 'panel'
 }
 
+function TaskTitle({ title, onSave }: { title: string; onSave: (title: string) => void }) {
+  // Let the input own the draft across live query refreshes. An untouched
+  // editor must not write the old title over a rename from another device.
+  const [initialTitle, setInitialTitle] = useState<string | null>(null)
+  if (initialTitle === null) {
+    return (
+      <h2 className="text-lg font-semibold text-text-primary">
+        <button
+          type="button"
+          onClick={() => setInitialTitle(title)}
+          className="block w-full min-h-11 text-left cursor-text hover:bg-bg-secondary rounded-[8px] px-1 -mx-1 py-0.5 transition-colors"
+        >
+          <InlineMarkdown text={title} />
+        </button>
+      </h2>
+    )
+  }
+
+  return (
+    <input
+      type="text"
+      aria-label="Task title"
+      defaultValue={initialTitle}
+      onFocus={e => e.currentTarget.select()}
+      onBlur={e => {
+        const value = e.currentTarget.value.trim()
+        setInitialTitle(null)
+        if (value && value !== initialTitle.trim() && value !== title) onSave(value)
+      }}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') e.currentTarget.blur()
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          setInitialTitle(null)
+        }
+      }}
+      className="text-lg font-semibold text-text-primary outline-none border-b-2 border-accent w-full py-0.5 bg-transparent"
+      // eslint-disable-next-line jsx-a11y/no-autofocus
+      autoFocus
+    />
+  )
+}
+
 export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDetailProps) {
   const { task, loading } = useTaskDetail(taskId)
   const { labels: allLabels } = useLabels()
   const { toast } = useToast()
-  const [editingTitle, setEditingTitle] = useState(false)
-  const [titleValue, setTitleValue] = useState('')
-  const titleRef = useRef<HTMLInputElement>(null)
-
-  const [prevTask, setPrevTask] = useState(task)
-  if (task && task !== prevTask) {
-    setPrevTask(task)
-    setTitleValue(task.title)
-  }
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -93,16 +128,6 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
     }
   }
 
-  const handleTitleSave = () => {
-    setEditingTitle(false)
-    const trimmed = titleValue.trim()
-    if (trimmed && trimmed !== task.title) {
-      save('title', trimmed)
-    } else {
-      setTitleValue(task.title)
-    }
-  }
-
   const handleDelete = async () => {
     try {
       await operations.deleteTask(task.id)
@@ -152,28 +177,7 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
         </button>
 
         <div className="flex-1 min-w-0">
-          {editingTitle ? (
-            <input
-              ref={titleRef}
-              type="text"
-              value={titleValue}
-              onChange={(e) => setTitleValue(e.target.value)}
-              onBlur={handleTitleSave}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleTitleSave() }}
-              aria-label="Task title"
-              className="text-lg font-semibold text-text-primary outline-none border-b-2 border-accent w-full py-0.5 bg-transparent"
-              // eslint-disable-next-line jsx-a11y/no-autofocus
-              autoFocus
-            />
-          ) : (
-            // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
-            <h2
-              onClick={() => { setEditingTitle(true); setTimeout(() => titleRef.current?.select(), 10) }}
-              className="text-lg font-semibold text-text-primary cursor-text hover:bg-bg-secondary rounded-[8px] px-1 -mx-1 py-0.5 transition-colors"
-            >
-              <InlineMarkdown text={task.title} />
-            </h2>
-          )}
+          <TaskTitle key={task.id} title={task.title} onSave={value => save('title', value)} />
         </div>
 
         <button onClick={onClose} aria-label="Close" className="text-text-secondary hover:text-text-primary min-w-[44px] min-h-[44px] flex items-center justify-center -m-2 rounded-[8px] hover:bg-bg-secondary transition-colors">
