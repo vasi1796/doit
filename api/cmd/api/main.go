@@ -32,7 +32,6 @@ import (
 	"github.com/vasi1796/doit/internal/hlc"
 	"github.com/vasi1796/doit/internal/middleware"
 	"github.com/vasi1796/doit/internal/outbox"
-	"github.com/vasi1796/doit/internal/projection"
 )
 
 func main() {
@@ -253,9 +252,7 @@ func newRouter(pool *pgxpool.Pool, store *eventstore.Store, hub *handler.Hub, lo
 			r.Get("/", labelHandler.List)
 			r.Delete("/{id}", labelHandler.Delete)
 		})
-
-		snapWriter := projection.NewSnapshotWriter(pool, logger)
-		syncHandler := handler.NewSyncHandler(cmdHandler, store, clock, snapWriter, pool, logger)
+		syncHandler := handler.NewSyncHandler(cmdHandler, store, clock, pool, logger)
 		r.Post("/sync", syncHandler.Sync)
 
 		wsHandler := handler.NewWSHandler(hub, logger)

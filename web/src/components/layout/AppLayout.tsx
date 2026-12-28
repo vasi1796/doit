@@ -1,3 +1,4 @@
+import { FailedChanges } from '../common/FailedChanges'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -322,6 +323,7 @@ function TaskLayout() {
 
         <main className="flex-1 overflow-y-auto pb-[60px] md:pb-0 min-w-0">
           <InstallBanner />
+          <FailedChanges />
           <motion.div
             key={location.pathname}
             initial={{ opacity: 0 }}

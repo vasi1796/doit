@@ -1,3 +1,4 @@
+import { uuid } from './uuid'
 import { removeList, removeLabelLinks } from './delete-entity'
 import { db, TASK_LWW_FIELDS } from './database'
 import type { FieldHLC } from './database'
@@ -27,18 +28,6 @@ export const SyncOpType = {
   UPDATE_LABEL: 'UpdateLabel',
 } as const
 
-/** Generate a UUID v4. Falls back to manual generation on insecure contexts (HTTP). */
-function uuid(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID()
-  }
-  // Fallback for non-HTTPS contexts (e.g., local dev on phone over HTTP)
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0
-    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
-  })
-}
-
 /** HLC fields to write alongside every task mutation for proper LWW merge. */
 function hlcFields() {
   const now = clock.now()
@@ -66,6 +55,7 @@ async function mergeLocalFieldHlcs(taskId: string, newFieldHlcs: FieldHLC): Prom
 
 async function queueOp(operationType: string, aggregateId: string, hlc: { time: number; counter: number }, data: Record<string, unknown> = {}) {
   await db.syncQueue.add({
+    operationId: uuid(),
     operationType,
     aggregateId,
     data: JSON.stringify(data),

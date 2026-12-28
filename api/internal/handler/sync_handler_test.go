@@ -46,38 +46,6 @@ func (m *mockSyncCommander) RestoreTask(_ context.Context, _ uuid.UUID, _ uuid.U
 	m.calls = append(m.calls, "RestoreTask")
 	return m.err
 }
-func (m *mockSyncCommander) MoveTask(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.MoveTask) error {
-	m.calls = append(m.calls, "MoveTask")
-	return m.err
-}
-func (m *mockSyncCommander) ReorderTask(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.ReorderTask) error {
-	m.calls = append(m.calls, "ReorderTask")
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskTitle(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskTitle) error {
-	m.calls = append(m.calls, "UpdateTaskTitle:"+cmd.Title)
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskDescription(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.UpdateTaskDescription) error {
-	m.calls = append(m.calls, "UpdateTaskDescription")
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskPriority(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.UpdateTaskPriority) error {
-	m.calls = append(m.calls, "UpdateTaskPriority")
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskDueDate(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.UpdateTaskDueDate) error {
-	m.calls = append(m.calls, "UpdateTaskDueDate")
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskDueTime(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.UpdateTaskDueTime) error {
-	m.calls = append(m.calls, "UpdateTaskDueTime")
-	return m.err
-}
-func (m *mockSyncCommander) UpdateTaskRecurrence(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.UpdateTaskRecurrence) error {
-	m.calls = append(m.calls, "UpdateTaskRecurrence")
-	return m.err
-}
 func (m *mockSyncCommander) AddLabel(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ domain.AddLabel) error {
 	m.calls = append(m.calls, "AddLabel")
 	return m.err
@@ -158,30 +126,13 @@ func (m *mockSyncClock) Update(_ hlc.Timestamp) hlc.Timestamp {
 	return hlc.Timestamp{Time: time.Now().UTC(), Counter: 0}
 }
 
-type mockSyncSnapshotWriter struct {
-	calls []string
-}
-
-func (m *mockSyncSnapshotWriter) SaveTaskSnapshot(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
-	m.calls = append(m.calls, "task")
-	return nil
-}
-func (m *mockSyncSnapshotWriter) SaveListSnapshot(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
-	m.calls = append(m.calls, "list")
-	return nil
-}
-func (m *mockSyncSnapshotWriter) SaveLabelSnapshot(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
-	m.calls = append(m.calls, "label")
-	return nil
-}
-
 func newTestSyncHandler(cmds SyncCommander) *SyncHandler {
 	logger := zerolog.Nop()
 	return NewSyncHandler(
 		cmds,
 		&mockSyncEventLoader{},
 		&mockSyncClock{},
-		&mockSyncSnapshotWriter{},
+
 		nil, // pool not needed for sync tests
 		logger,
 	)
@@ -798,4 +749,32 @@ func TestSyncPullCursor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (m *mockSyncCommander) UpdateTask(_ context.Context, _, _ uuid.UUID, cmd domain.UpdateTask) error {
+	if cmd.Title != nil {
+		m.calls = append(m.calls, "UpdateTaskTitle:"+cmd.Title.Title)
+	}
+	if cmd.Description != nil {
+		m.calls = append(m.calls, "UpdateTaskDescription")
+	}
+	if cmd.Priority != nil {
+		m.calls = append(m.calls, "UpdateTaskPriority")
+	}
+	if cmd.DueDate != nil {
+		m.calls = append(m.calls, "UpdateTaskDueDate")
+	}
+	if cmd.DueTime != nil {
+		m.calls = append(m.calls, "UpdateTaskDueTime")
+	}
+	if cmd.Recurrence != nil {
+		m.calls = append(m.calls, "UpdateTaskRecurrence")
+	}
+	if cmd.Move != nil {
+		m.calls = append(m.calls, "MoveTask")
+	}
+	if cmd.Reorder != nil {
+		m.calls = append(m.calls, "ReorderTask")
+	}
+	return m.err
 }

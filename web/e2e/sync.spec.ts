@@ -200,3 +200,36 @@ test('closing notes immediately saves the draft and a failed enqueue rolls back 
   await expect(page.getByText(/Queue full/)).toBeVisible()
   await expect(complete).toBeVisible()
 })
+
+test('a rejected offline edit can be inspected and retried', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  const sent: string[] = []
+  await page.route('**/api/v1/sync', route => {
+    for (const op of route.request().postDataJSON().operations) sent.push(op.operation_id)
+    return route.fulfill({ json: { events: [] } })
+  })
+  await page.goto('/inbox')
+  await expect(page.locator('main')).toBeVisible()
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('doit')
+    open.onsuccess = () => {
+      const tx = open.result.transaction('syncQueue', 'readwrite')
+      tx.objectStore('syncQueue').add({
+        operationType: 'UpdateTask', aggregateId: 'task', operationId: 'original',
+        data: JSON.stringify({ title: 'Offline draft' }), failure: 'rejected', retryCount: 6,
+        hlcTime: 1, hlcCounter: 0, createdAt: 1,
+      })
+      tx.oncomplete = () => { open.result.close(); resolve() }
+      tx.onabort = () => reject(tx.error)
+    }
+  }))
+  await page.reload()
+  await page.getByText('1 unsynced change').click()
+  await page.getByText('View change').click()
+  await expect(page.locator('pre')).toContainText('Offline draft')
+  expect(sent).toEqual([])
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByText('1 unsynced change')).toHaveCount(0)
+  await expect.poll(() => sent).toEqual(['original'])
+})

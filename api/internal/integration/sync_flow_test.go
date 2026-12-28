@@ -18,7 +18,6 @@ import (
 	"github.com/vasi1796/doit/internal/eventstore"
 	"github.com/vasi1796/doit/internal/handler"
 	"github.com/vasi1796/doit/internal/hlc"
-	"github.com/vasi1796/doit/internal/projection"
 )
 
 func TestSyncPushFlow(t *testing.T) {
@@ -27,9 +26,7 @@ func TestSyncPushFlow(t *testing.T) {
 	// projection worker updates read model → task appears.
 	h := setupHarness(t)
 	ctx := context.Background()
-
-	snapWriter := projection.NewSnapshotWriter(h.pool, h.logger)
-	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, snapWriter, h.pool, h.logger)
+	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, h.pool, h.logger)
 
 	taskID := uuid.New()
 	dueDate := "2026-05-15"
@@ -127,7 +124,7 @@ func TestSyncPullAfterBatchedRecurringCompletions(t *testing.T) {
 	h := setupHarness(t)
 	ctx := context.Background()
 	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock,
-		projection.NewSnapshotWriter(h.pool, h.logger), h.pool, h.logger)
+		h.pool, h.logger)
 	type cursor struct {
 		Time    int64 `json:"hlc_time"`
 		Counter int   `json:"hlc_counter"`
@@ -185,5 +182,49 @@ func TestSyncPullAfterBatchedRecurringCompletions(t *testing.T) {
 	}
 	if more := sync(nil); len(more) != 0 {
 		t.Fatalf("idle poll replayed %d events", len(more))
+	}
+}
+
+func TestSyncRetryAndAtomicEdit(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, h.pool, h.logger)
+	id := uuid.New()
+	send := func(opID uuid.UUID, kind string, data map[string]any, wantFailure bool) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"operations": []any{map[string]any{
+			"operation_id": opID, "aggregate_id": id, "type": kind, "data": data,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", bytes.NewReader(body))
+		rr := httptest.NewRecorder()
+		syncHandler.Sync(rr, req.WithContext(auth.WithUserID(req.Context(), h.userID)))
+		var resp struct {
+			Failed []int `json:"failed_ops"`
+		}
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || (len(resp.Failed) > 0) != wantFailure {
+			t.Fatalf("unexpected sync response %s", rr.Body.String())
+		}
+	}
+	create, edit := uuid.New(), uuid.New()
+	for range 2 {
+		send(create, "CreateTask", map[string]any{"title": "Initial", "position": "a"}, false)
+		send(edit, "UpdateTask", map[string]any{"title": "Saved", "description": "Notes"}, false)
+	}
+	send(uuid.New(), "UpdateTask", map[string]any{"title": "Partial", "due_time": "invalid"}, true)
+	events, err := h.store.LoadByAggregate(ctx, id)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("got %d events, want 3, err %v", len(events), err)
+	}
+	h.flushOutbox(t)
+	if n := h.drainProjections(t); n != 3 {
+		t.Fatalf("projected %d events", n)
+	}
+	var title string
+	var version int
+	if err := h.pool.QueryRow(ctx, `SELECT data->>'title',version FROM aggregate_snapshots WHERE aggregate_id=$1 AND user_id=$2`, id, h.userID).Scan(&title, &version); err != nil || title != "Saved" || version != 3 {
+		t.Fatalf("snapshot %q v%d: %v", title, version, err)
 	}
 }

@@ -135,6 +135,9 @@ func (p *Projector) Project(ctx context.Context, events []eventstore.Event) erro
 		if err := p.handleEvent(ctx, tx, e); err != nil {
 			return fmt.Errorf("projecting event %s (%s): %w", e.ID, e.EventType, err)
 		}
+		if err := saveSnapshot(ctx, tx, e); err != nil {
+			return fmt.Errorf("saving snapshot for event %s: %w", e.ID, err)
+		}
 	}
 
 	return tx.Commit(ctx)

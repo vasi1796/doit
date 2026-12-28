@@ -2,90 +2,44 @@ package projection
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/rs/zerolog"
+
+	"github.com/vasi1796/doit/internal/eventstore"
 )
 
-const upsertSnapshotSQL = `
-INSERT INTO aggregate_snapshots (aggregate_id, aggregate_type, user_id, version, data, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (aggregate_id, aggregate_type)
-DO UPDATE SET version = $4, data = $5, updated_at = $6`
-
-// SnapshotWriter saves aggregate state snapshots for client rehydration.
-type SnapshotWriter struct {
-	pool   *pgxpool.Pool
-	logger zerolog.Logger
-}
-
-func NewSnapshotWriter(pool *pgxpool.Pool, logger zerolog.Logger) *SnapshotWriter {
-	return &SnapshotWriter{pool: pool, logger: logger}
-}
-
-// SaveTaskSnapshot reads the current task from the read model and upserts a snapshot.
-func (s *SnapshotWriter) SaveTaskSnapshot(ctx context.Context, taskID, userID uuid.UUID) error {
-	jsonRow := s.pool.QueryRow(ctx,
-		`SELECT row_to_json(t) FROM (
-			SELECT id, list_id, title, description, priority, due_date, due_time, position,
-				is_completed, completed_at, is_deleted, created_at, updated_at, recurrence_rule
-			FROM tasks WHERE id = $1 AND user_id = $2
-		) t`, taskID, userID)
-
-	var jsonData json.RawMessage
-	if err := jsonRow.Scan(&jsonData); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // Task may have been deleted
+// Read the projected row in the same transaction. The column lists are the
+// public snapshot contract, independent of future read-model columns.
+func saveSnapshot(ctx context.Context, tx pgx.Tx, e eventstore.Event) error {
+	if e.EventType == eventstore.EventListDeleted || e.EventType == eventstore.EventLabelDeleted {
+		if e.EventType == eventstore.EventListDeleted {
+			if _, err := tx.Exec(ctx, `UPDATE aggregate_snapshots SET data=jsonb_set(data,'{list_id}','null'), updated_at=now()
+ WHERE aggregate_type='task' AND user_id=$1 AND data->>'list_id'=$2`, e.UserID, e.AggregateID.String()); err != nil {
+				return fmt.Errorf("moving snapshot tasks to inbox: %w", err)
+			}
 		}
-		return fmt.Errorf("snapshot task json: %w", err)
+		_, err := tx.Exec(ctx, `DELETE FROM aggregate_snapshots WHERE aggregate_id=$1 AND aggregate_type=$2 AND user_id=$3`, e.AggregateID, e.AggregateType, e.UserID)
+		return err
 	}
-
-	_, err := s.pool.Exec(ctx, upsertSnapshotSQL, taskID, "task", userID, 0, jsonData, time.Now().UTC())
-	return err
-}
-
-// SaveListSnapshot reads the current list and upserts a snapshot.
-func (s *SnapshotWriter) SaveListSnapshot(ctx context.Context, listID, userID uuid.UUID) error {
-	jsonRow := s.pool.QueryRow(ctx,
-		`SELECT row_to_json(t) FROM (
-			SELECT id, name, colour, icon, position, created_at, updated_at
-			FROM lists WHERE id = $1 AND user_id = $2
-		) t`, listID, userID)
-
-	var jsonData json.RawMessage
-	if err := jsonRow.Scan(&jsonData); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // List may have been deleted
-		}
-		return fmt.Errorf("snapshot list json: %w", err)
+	const insert = `INSERT INTO aggregate_snapshots (aggregate_id,aggregate_type,user_id,version,data)
+ SELECT $1,$2,$3,$4,to_jsonb(t) FROM (`
+	const upsert = ` WHERE id=$1 AND user_id=$3) t
+ ON CONFLICT (aggregate_id,aggregate_type) DO UPDATE
+ SET version=EXCLUDED.version,data=EXCLUDED.data,updated_at=now()
+ WHERE aggregate_snapshots.user_id=EXCLUDED.user_id AND aggregate_snapshots.version<=EXCLUDED.version`
+	var query string
+	switch e.AggregateType {
+	case eventstore.AggregateTypeTask:
+		query = insert + `SELECT id,list_id,title,description,priority,due_date,due_time,position,
+ is_completed,completed_at,is_deleted,created_at,updated_at,recurrence_rule FROM tasks` + upsert
+	case eventstore.AggregateTypeList:
+		query = insert + `SELECT id,name,colour,icon,position,created_at,updated_at FROM lists` + upsert
+	case eventstore.AggregateTypeLabel:
+		query = insert + `SELECT id,name,colour,position,created_at,updated_at FROM labels` + upsert
+	default:
+		return nil
 	}
-
-	_, err := s.pool.Exec(ctx, upsertSnapshotSQL, listID, "list", userID, 0, jsonData, time.Now().UTC())
-	return err
-}
-
-// SaveLabelSnapshot reads the current label and upserts a snapshot.
-func (s *SnapshotWriter) SaveLabelSnapshot(ctx context.Context, labelID, userID uuid.UUID) error {
-	jsonRow := s.pool.QueryRow(ctx,
-		`SELECT row_to_json(t) FROM (
-			SELECT id, name, colour, position, created_at, updated_at
-			FROM labels WHERE id = $1 AND user_id = $2
-		) t`, labelID, userID)
-
-	var jsonData json.RawMessage
-	if err := jsonRow.Scan(&jsonData); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // Label may have been deleted
-		}
-		return fmt.Errorf("snapshot label json: %w", err)
-	}
-
-	_, err := s.pool.Exec(ctx, upsertSnapshotSQL, labelID, "label", userID, 0, jsonData, time.Now().UTC())
+	_, err := tx.Exec(ctx, query, e.AggregateID, e.AggregateType, e.UserID, e.Version)
 	return err
 }
