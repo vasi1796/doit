@@ -47,7 +47,14 @@ func WithSyncEventID(ctx context.Context, id uuid.UUID) context.Context {
 
 // appendWithOutbox atomically appends events and creates outbox rows in a single transaction.
 func (h *CommandHandler) appendWithOutbox(ctx context.Context, events []eventstore.Event) error {
-	if id, ok := ctx.Value(syncEventKey{}).(uuid.UUID); ok && len(events) > 0 {
+	return h.appendWithListCheck(ctx, events, nil)
+}
+
+func (h *CommandHandler) appendWithListCheck(ctx context.Context, events []eventstore.Event, destination *uuid.UUID) error {
+	if len(events) == 0 {
+		return eventstore.ErrNoEvents
+	}
+	if id, ok := ctx.Value(syncEventKey{}).(uuid.UUID); ok {
 		events[0].ID = id
 	}
 	tx, err := h.pool.Begin(ctx)
@@ -56,6 +63,17 @@ func (h *CommandHandler) appendWithOutbox(ctx context.Context, events []eventsto
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
+	// Check the event stream under the same user lock as the append. A list
+	// can be created or deleted before its projection catches up.
+	if destination != nil {
+		active, err := eventstore.ActiveReferencesTx(ctx, tx, events[0].UserID, []uuid.UUID{*destination})
+		if err != nil {
+			return fmt.Errorf("checking task destination: %w", err)
+		}
+		if active[*destination] != eventstore.AggregateTypeList {
+			return ErrListNotFound
+		}
+	}
 	if err := h.appendInTx(ctx, tx, events); err != nil {
 		return err
 	}
@@ -181,7 +199,7 @@ func (h *CommandHandler) MoveTask(ctx context.Context, aggregateID uuid.UUID, us
 	if err != nil {
 		return err
 	}
-	return h.appendWithOutbox(ctx, events)
+	return h.appendWithListCheck(ctx, events, cmd.ListID)
 }
 
 func (h *CommandHandler) ReorderTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd ReorderTask) error {
@@ -550,7 +568,9 @@ func (h *CommandHandler) UpdateTask(ctx context.Context, id, userID uuid.UUID, c
 		}
 		events = append(events, part...)
 	}
+	var destination *uuid.UUID
 	if cmd.Move != nil {
+		destination = cmd.Move.ListID
 		part, err := agg.HandleMove(*cmd.Move, h.clock.Now())
 		if err != nil {
 			return err
@@ -564,5 +584,5 @@ func (h *CommandHandler) UpdateTask(ctx context.Context, id, userID uuid.UUID, c
 		}
 		events = append(events, part...)
 	}
-	return h.appendWithOutbox(ctx, events)
+	return h.appendWithListCheck(ctx, events, destination)
 }
