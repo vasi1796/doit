@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { motion, useMotionValue, useTransform } from 'framer-motion'
+import { motion, useIsPresent, useMotionValue, useTransform } from 'framer-motion'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useTaskActions } from '../../hooks/useTaskActions'
@@ -11,6 +11,7 @@ import { PRIORITY_COLORS, UI, COLORS } from '../../constants'
 import type { Task } from '../../api/types'
 
 const SWIPE_THRESHOLD = 80
+const SWIPE_ELASTICITY = 0.3
 
 interface TaskItemProps {
   task: Task
@@ -18,6 +19,7 @@ interface TaskItemProps {
 }
 
 export function SortableTaskItem({ task, onSelect }: TaskItemProps) {
+  const present = useIsPresent()
   const {
     attributes,
     listeners,
@@ -42,7 +44,7 @@ export function SortableTaskItem({ task, onSelect }: TaskItemProps) {
       transition={{ duration: 0.25, ease: 'easeOut' }}
       style={{ overflow: 'hidden' }}
     >
-      <div ref={setNodeRef} style={style}>
+      <div ref={setNodeRef} style={style} inert={!present} aria-hidden={!present}>
         <TaskItem
           task={task}
           onSelect={onSelect}
@@ -64,15 +66,30 @@ interface TaskItemInternalProps {
 function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInternalProps) {
   const { toggleCompletion, deleteTask, busy, checked } = useTaskActions(task)
   const swipeX = useMotionValue(0)
-  const swiping = useRef(false)
+  const press = useRef<{ id: number; x: number; y: number; axis?: 'x' | 'y' } | null>(null)
 
   // Background colors revealed behind the swiped row
   const bgColor = useTransform(swipeX, [-SWIPE_THRESHOLD, 0, SWIPE_THRESHOLD], [
     UI.danger + 'DD', 'transparent', UI.success + 'DD',
   ])
 
-  function handleSwipeEnd() {
-    const x = swipeX.get()
+  function startSwipe(event: React.PointerEvent) {
+    if (!event.isPrimary || event.button !== 0) return
+    press.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
+  }
+
+  function finishSwipe(event: React.PointerEvent) {
+    const start = press.current
+    if (!start || event.pointerId !== start.id || event.button !== 0) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    // A captured pointer can generate a click even after leaving the button.
+    if (start.axis || Math.hypot(dx, dy) > 10) press.current = null
+    if (start.axis !== 'x') return
+    // Motion defers onDragEnd until the next frame, which WebKit may suspend.
+    // Commit on release, using the same elastic distance as the moving row.
+    const x = dx * SWIPE_ELASTICITY
     if (x >= SWIPE_THRESHOLD && !task.is_completed) toggleCompletion()
     else if (x <= -SWIPE_THRESHOLD) deleteTask()
   }
@@ -101,11 +118,16 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
       <motion.div
         drag="x"
         dragConstraints={{ left: 0, right: 0 }}
-        dragElastic={0.3}
+        dragElastic={SWIPE_ELASTICITY}
         dragDirectionLock
         style={{ x: swipeX }}
-        onDragStart={() => { swiping.current = true }}
-        onDragEnd={handleSwipeEnd}
+        onPointerDown={startSwipe}
+        onDirectionLock={axis => { if (press.current) press.current.axis = axis }}
+        onPointerUp={finishSwipe}
+        onPointerCancel={() => { press.current = null }}
+        onClickCapture={event => {
+          if (!press.current && event.detail > 0) event.stopPropagation()
+        }}
         className="relative bg-bg"
       >
         <div
@@ -148,10 +170,7 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
               controls sit above that hit area and keep their own focus. */}
           <button
             type="button"
-            onPointerDown={() => { swiping.current = false }}
-            onClick={e => {
-              if (!swiping.current || e.detail === 0) onSelect(task.id)
-            }}
+            onClick={() => onSelect(task.id)}
             className="flex-1 min-w-0 min-h-11 -my-2 py-2.5 text-left after:absolute after:inset-0"
           >
             <div className="flex items-center gap-2">

@@ -132,15 +132,22 @@ test('swiping a row completes or deletes without opening detail and Undo restore
       return current ? Math.abs(current.x - box.x) : 0
     }).toBeGreaterThan(80)
     await page.mouse.up()
-    await expect(row).toHaveCount(0)
+    // WebKit may pause exit animations. The command must still reach sync
+    // and the departing row must immediately leave keyboard navigation.
+    await expect.poll(() => ops.at(-1)).toBe(direction === 'right' ? 'CompleteTask' : 'DeleteTask')
+    await expect(row.getByRole('button')).toHaveCount(0)
     await expect(detail).toHaveCount(0)
   }
 
   await swipe('Review pull request', 'right')
+  await page.reload()
+  await expect(rows.filter({ hasText: 'Prepare quarterly review' })).toBeVisible()
+  await expect(rows.filter({ hasText: 'Review pull request' })).toHaveCount(0)
   await swipe('Prepare quarterly review', 'left')
   await page.getByRole('button', { name: 'Undo' }).click()
   await expect(rows.filter({ hasText: 'Prepare quarterly review' })).toHaveCount(1)
   await expect.poll(() => ops).toEqual(['CompleteTask', 'DeleteTask', 'RestoreTask'])
+  await page.reload()
   const restored = rows.filter({ hasText: 'Prepare quarterly review' })
   await restored.click({ position: { x: 105, y: 2 } })
   await expect(detail.getByRole('heading', { name: 'Prepare quarterly review' })).toBeVisible()
