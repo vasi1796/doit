@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../common/TaskLoadingScreen'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import * as operations from '../../db/operations'
 import { useTaskDetail } from '../../hooks/useTaskDetail'
@@ -66,24 +67,19 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
 
   useEffect(() => flushDescription, [taskId, flushDescription])
 
-  if (loading || !task) {
+  if (loading || !task || task.id !== taskId) {
     if (variant === 'panel') {
       return (
         <div className="h-full bg-bg border-l border-separator p-6">
-          <div className="animate-pulse space-y-4">
-            <div className="h-6 bg-bg-secondary rounded w-3/4" />
-            <div className="h-20 bg-bg-secondary rounded" />
-          </div>
+          <TaskLoadingIndicator label="Loading task…" />
         </div>
       )
     }
     return (
-      <div className="fixed inset-0 bg-[rgba(0,0,0,0.35)] flex items-center justify-center z-50" onClick={onClose} aria-hidden="true">
-        <div className="bg-bg-elevated rounded-[14px] p-6 w-full max-w-lg mx-4 shadow-modal border border-separator">
-          <div className="animate-pulse space-y-4">
-            <div className="h-6 bg-bg-secondary rounded w-3/4" />
-            <div className="h-20 bg-bg-secondary rounded" />
-          </div>
+      <div className="fixed inset-0 bg-[rgba(0,0,0,0.35)] flex items-center justify-center z-50" role="dialog" aria-modal="true" aria-label="Task detail">
+        <button type="button" aria-label="Close" className="absolute inset-0" onClick={onClose} />
+        <div className="relative bg-bg-elevated rounded-[14px] p-6 w-full max-w-lg mx-4 shadow-modal border border-separator">
+          <TaskLoadingIndicator label="Loading task…" />
         </div>
       </div>
     )
@@ -122,10 +118,9 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
       if (task.is_completed) {
         await operations.uncompleteTask(task.id)
       } else {
-        const openSubtasks = (task.subtasks || []).filter(s => !s.is_completed)
-        await Promise.allSettled(openSubtasks.map(st => operations.completeSubtask(task.id, st.id)))
+        // Match list and swipe completion. Subtasks retain their own status.
         await operations.completeTask(task.id)
-        toast(task.recurrence_rule ? 'Done! Next occurrence created' : 'Task completed', 'success')
+        toast(task.recurrence_rule ? 'Recurring task completed' : 'Task completed', 'success')
       }
       onClose()
     } catch (err) {
@@ -140,17 +135,20 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
         <button
           onClick={handleToggleComplete}
           aria-label={task.is_completed ? 'Mark incomplete' : 'Mark complete'}
-          className={`w-5 h-5 rounded-full border-2 shrink-0 flex items-center justify-center transition-all duration-200 ${
-            task.is_completed
-              ? 'bg-accent border-accent scale-110'
-              : 'border-text-quaternary hover:border-accent'
-          }`}
+          className="flex size-11 shrink-0 items-center justify-center -m-3"
         >
-          {task.is_completed && (
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="animate-[check_0.2s_ease-out]">
-              <path d="m5 12 5 5L20 7" />
-            </svg>
-          )}
+          <span className={`w-5 h-5 rounded-full border-2 shrink-0 flex items-center justify-center transition-all duration-200 ${
+              task.is_completed
+                ? 'bg-accent border-accent scale-110'
+                : 'border-text-quaternary hover:border-accent'
+            }`}
+          >
+            {task.is_completed && (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="animate-[check_0.2s_ease-out]">
+                <path d="m5 12 5 5L20 7" />
+              </svg>
+            )}
+          </span>
         </button>
 
         <div className="flex-1 min-w-0">

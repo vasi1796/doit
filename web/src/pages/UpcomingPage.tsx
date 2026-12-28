@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useMemo } from 'react'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../components/layout/AppLayout'
@@ -6,11 +7,9 @@ import { nextNDays, formatDayGroupHeader } from '../utils/date'
 
 export function UpcomingPage() {
   const { tasks, loading } = useTasks({ completed: false })
-  const { selectTask } = useLayoutContext()
+  const { selectTask, today } = useLayoutContext()
 
-  // `days` is stable for the lifetime of the page mount; `grouped` re-derives
-  // only when the task list changes.
-  const days = useMemo(() => nextNDays(7), [])
+  const days = useMemo(() => nextNDays(7, today), [today])
   const grouped = useMemo(
     () =>
       days
@@ -29,7 +28,7 @@ export function UpcomingPage() {
         <h1 className="text-[28px] font-semibold text-text-primary tracking-tight">Upcoming</h1>
       </div>
       {loading ? (
-        <div className="px-4 py-8 text-center text-text-tertiary text-sm">Loading…</div>
+        <TaskLoadingIndicator />
       ) : grouped.length === 0 ? (
         <div className="px-4 py-16 text-center text-text-tertiary text-sm">Nothing coming up this week</div>
       ) : (

@@ -52,7 +52,7 @@ export function LabelsSection({ taskId, taskLabels, allLabels }: LabelsSectionPr
                 className="px-2.5 py-1 text-[11px] rounded-full font-medium"
                 style={{
                   backgroundColor: (label.colour || COLORS.gray) + '24',
-                  color: label.colour || COLORS.gray,
+                  color: 'var(--color-text-primary)',
                 }}
                 initial={{ opacity: 0, scale: 0 }}
                 animate={{ opacity: 1, scale: 1 }}

@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../common/TaskLoadingScreen'
 import { useCallback } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import {
@@ -57,15 +58,7 @@ export function TaskList({ tasks, loading, emptyMessage, emptyHint, emptyAction,
     [tasks, toast],
   )
 
-  if (loading) {
-    return (
-      <div className="space-y-1 px-4 py-2">
-        {[1, 2, 3].map((i) => (
-          <div key={i} className="h-[44px] bg-bg-secondary rounded-[8px] animate-pulse" />
-        ))}
-      </div>
-    )
-  }
+  if (loading) return <TaskLoadingIndicator />
 
   if (tasks.length === 0) {
     return <EmptyState message={emptyMessage} hint={emptyHint} action={emptyAction} />

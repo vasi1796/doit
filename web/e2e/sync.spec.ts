@@ -245,3 +245,55 @@ test('a rejected offline edit can be inspected and retried', async ({ page }) =>
   await expect(page.getByText('1 unsynced change')).toHaveCount(0)
   await expect.poll(() => sent).toEqual(['original'])
 })
+
+test.describe('local calendar', () => {
+  test.use({ timezoneId: 'Europe/London' })
+
+  test('Upcoming rolls over at local midnight after the spring clock change', async ({ page }) => {
+    await mockApiEmpty(page)
+    await page.routeWebSocket('**/api/v1/ws', () => {})
+    await page.clock.install({ time: new Date('2026-03-29T22:59:00Z') })
+    await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
+      id: 'dst', title: 'Monday task', due_date: '2026-03-30', position: 'a', priority: 0,
+      is_completed: false, is_deleted: false, created_at: new Date(1000).toISOString(),
+      updated_at: new Date(1000).toISOString(),
+    }] }))
+    await page.goto('/upcoming')
+    const row = page.getByTestId('task-row')
+    await expect(row).toContainText('Monday task')
+    await expect(row).toContainText('Tomorrow')
+    await page.clock.fastForward(65_000)
+    await expect(page.getByText('Nothing coming up this week')).toBeVisible()
+    await page.goto('/today')
+    await expect(row).toContainText('Monday task')
+    await expect(row).toContainText('Today')
+  })
+})
+
+test('completing from detail keeps outstanding subtasks and uses 44px targets', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
+    id: 'parent', title: 'Parent', position: 'a', priority: 0, is_completed: false, is_deleted: false,
+    subtasks: [{ id: 'child', title: 'Child', position: 'a', is_completed: false }],
+    created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
+  }] }))
+  const changes: string[] = []
+  await page.route('**/api/v1/sync', route => {
+    for (const op of route.request().postDataJSON().operations) changes.push(op.type)
+    return route.fulfill({ json: { events: [] } })
+  })
+  await page.goto('/inbox')
+  const row = page.getByTestId('task-row')
+  await expect(row).toContainText('0/1')
+  await expect(row.getByRole('button', { name: 'Mark complete' })).toHaveCSS('width', '44px')
+  await row.click()
+  const detail = page.getByLabel('Task detail', { exact: true })
+  const complete = detail.getByRole('button', { name: 'Mark complete' })
+  for (const button of [complete, detail.getByRole('button', { name: 'Mark subtask complete' })]) {
+    await expect(button).toHaveCSS('width', '44px')
+    await expect(button).toHaveCSS('height', '44px')
+  }
+  await complete.click()
+  await expect.poll(() => changes).toEqual(['CompleteTask'])
+})
