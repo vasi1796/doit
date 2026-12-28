@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -419,7 +418,7 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 	if _, moving := data["list_id"]; moving {
 		pos := strVal(data, "position")
 		if pos == "" {
-			pos = strconv.FormatInt(time.Now().UnixMilli(), 10)
+			pos = defaultMovePosition()
 		}
 		patch.Move = &domain.MoveTask{ListID: moveListID, Position: pos}
 	} else if _, ok := data["position"]; ok {

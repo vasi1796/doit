@@ -2,8 +2,11 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -332,6 +335,93 @@ func TestTaskHandlerUpdate(t *testing.T) {
 
 			if rr.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d", rr.Code, tc.wantStatus)
+			}
+		})
+	}
+}
+
+type taskUpdateRecorder struct {
+	mockSyncCommander
+	updates []domain.UpdateTask
+}
+
+func (m *taskUpdateRecorder) UpdateTask(_ context.Context, _, _ uuid.UUID, cmd domain.UpdateTask) error {
+	m.updates = append(m.updates, cmd)
+	return nil
+}
+
+func TestTaskUpdateViaRESTAndSync(t *testing.T) {
+	userID, taskID, listID := uuid.New(), uuid.New(), uuid.New()
+	tests := []struct {
+		name string
+		body string
+		want domain.UpdateTask
+	}{
+		{
+			name: "position only",
+			body: `{"position":"aO"}`,
+			want: domain.UpdateTask{Reorder: &domain.ReorderTask{Position: "aO"}},
+		},
+		{
+			name: "reorder in the same edit as a rename",
+			body: `{"title":"Edited","position":"b"}`,
+			want: domain.UpdateTask{Title: &domain.UpdateTaskTitle{Title: "Edited"}, Reorder: &domain.ReorderTask{Position: "b"}},
+		},
+		{
+			name: "move with a position",
+			body: fmt.Sprintf(`{"list_id":%q,"position":"c"}`, listID),
+			want: domain.UpdateTask{Move: &domain.MoveTask{ListID: &listID, Position: "c"}},
+		},
+		{
+			name: "move without a position",
+			body: fmt.Sprintf(`{"list_id":%q}`, listID),
+			want: domain.UpdateTask{Move: &domain.MoveTask{ListID: &listID}},
+		},
+		{
+			name: "clear supplied fields and leave the title and list unchanged",
+			body: `{"description":"","priority":0,"due_date":"","due_time":"","recurrence_rule":""}`,
+			want: domain.UpdateTask{
+				Description: &domain.UpdateTaskDescription{}, Priority: &domain.UpdateTaskPriority{},
+				DueDate: &domain.UpdateTaskDueDate{}, DueTime: &domain.UpdateTaskDueTime{},
+				Recurrence: &domain.UpdateTaskRecurrence{},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmds := &taskUpdateRecorder{}
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/tasks/"+taskID.String(), strings.NewReader(tc.body))
+			req = withChiParam(withUserContext(req, userID), "id", taskID.String())
+			rr := httptest.NewRecorder()
+			NewTaskHandler(cmds, nil, zerolog.Nop()).Update(rr, req)
+			if rr.Code != http.StatusNoContent {
+				t.Fatalf("PATCH returned %d: %s", rr.Code, rr.Body.String())
+			}
+
+			body := fmt.Sprintf(`{"operations":[{"type":"UpdateTask","aggregate_id":%q,"data":%s}]}`, taskID, tc.body)
+			req = httptest.NewRequest(http.MethodPost, "/api/v1/sync", strings.NewReader(body))
+			rr = httptest.NewRecorder()
+			newTestSyncHandler(cmds).Sync(rr, withUserContext(req, userID))
+			var resp syncResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || len(resp.FailedOps) > 0 {
+				t.Fatalf("sync returned %d: %s", rr.Code, rr.Body.String())
+			}
+			if len(cmds.updates) != 2 {
+				t.Fatalf("got %d updates, want one per request", len(cmds.updates))
+			}
+			for i, transport := range []string{"PATCH", "sync"} {
+				got := cmds.updates[i]
+				if tc.want.Move != nil && tc.want.Move.Position == "" {
+					// The fallback position is generated at the time of each request.
+					if got.Move == nil || got.Move.Position == "" {
+						t.Errorf("%s: missing move or fallback position", transport)
+						continue
+					}
+					got.Move.Position = ""
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("%s: got %+v, want %+v", transport, got, tc.want)
+				}
 			}
 		})
 	}
