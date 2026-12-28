@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -350,5 +351,40 @@ func TestRecurringAfterListAndLabelDeletion(t *testing.T) {
 	}
 	if agg.ListID() != nil || len(agg.Labels()) != 1 || agg.Labels()[0] != keep {
 		t.Fatal("next occurrence should be in Inbox with only the active label")
+	}
+}
+
+func TestTaskPatchRejectsUnavailableListAtomically(t *testing.T) {
+	h := setupHarness(t)
+	ctx := t.Context()
+	id, deleted, other := uuid.New(), uuid.New(), uuid.New()
+	if err := h.cmdHandler.CreateTask(ctx, domain.CreateTask{TaskID: id, UserID: h.userID, Title: "Initial", Position: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cmdHandler.CreateList(ctx, domain.CreateList{ListID: deleted, UserID: h.userID, Name: "Removed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cmdHandler.DeleteList(ctx, deleted, h.userID, domain.DeleteList{DeletedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cmdHandler.CreateList(ctx, domain.CreateList{ListID: other, UserID: uuid.New(), Name: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, listID := range []uuid.UUID{deleted, other, uuid.New()} {
+		err := h.cmdHandler.UpdateTask(ctx, id, h.userID, domain.UpdateTask{
+			Title: &domain.UpdateTaskTitle{Title: "Partial"},
+			Move:  &domain.MoveTask{ListID: &listID, Position: "b"},
+		})
+		if !errors.Is(err, domain.ErrListNotFound) {
+			t.Errorf("move error = %v, want list not found", err)
+		}
+	}
+	events, err := h.store.LoadByAggregate(ctx, id)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("got %d task events, want only the creation, err %v", len(events), err)
+	}
+	var queued int
+	if err := h.pool.QueryRow(ctx, "SELECT count(*) FROM outbox WHERE aggregate_id=$1", id).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("got %d outbox entries, want only the creation, err %v", queued, err)
 	}
 }

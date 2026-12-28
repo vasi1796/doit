@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -92,6 +93,11 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.logger, http.StatusCreated, map[string]string{"id": taskID.String()})
 }
 
+// Keep the position used by existing sync clients that only specify a list.
+func defaultMovePosition() string {
+	return strconv.FormatInt(time.Now().UnixMilli(), 10)
+}
+
 // Update handles PATCH /api/v1/tasks/{id}
 func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requireUserID(w, h.logger, r)
@@ -140,8 +146,17 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.RecurrenceRule != nil {
 		patch.Recurrence = &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(*req.RecurrenceRule)}
 	}
-	if req.ListId != nil && req.Position != nil {
-		patch.Move = &domain.MoveTask{ListID: req.ListId, Position: *req.Position}
+	var position string
+	if req.Position != nil {
+		position = *req.Position
+	}
+	if req.ListId != nil {
+		if position == "" {
+			position = defaultMovePosition()
+		}
+		patch.Move = &domain.MoveTask{ListID: req.ListId, Position: position}
+	} else if position != "" {
+		patch.Reorder = &domain.ReorderTask{Position: position}
 	}
 	if mapDomainError(w, h.logger, h.cmds.UpdateTask(ctx, taskID, userID, patch)) {
 		return

@@ -6,15 +6,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/vasi1796/doit/internal/auth"
 	"github.com/vasi1796/doit/internal/domain"
+	"github.com/vasi1796/doit/internal/eventstore"
 	"github.com/vasi1796/doit/internal/handler"
 )
 
@@ -104,5 +108,57 @@ func TestReorderTaskSyncsPosition(t *testing.T) {
 	}
 	if pos2Before != "b" {
 		t.Errorf("task2 position = %q, want %q", pos2Before, "b")
+	}
+}
+
+func TestTaskPatchReorderReachesSyncAndProjection(t *testing.T) {
+	h := setupHarness(t)
+	ctx := auth.WithUserID(t.Context(), h.userID)
+	id, list := uuid.New(), uuid.New()
+	if err := h.cmdHandler.CreateTask(ctx, domain.CreateTask{TaskID: id, UserID: h.userID, Title: "Plan", Position: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cmdHandler.CreateList(ctx, domain.CreateList{ListID: list, UserID: h.userID, Name: "Work", Position: "a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	router := chi.NewRouter()
+	router.Patch("/api/v1/tasks/{id}", handler.NewTaskHandler(h.cmdHandler, h.pool, h.logger).Update)
+	router.Post("/api/v1/sync", handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, h.pool, h.logger).Sync)
+	// The list is already in the event stream, but the projection may lag.
+	for _, body := range []string{fmt.Sprintf(`{"list_id":%q}`, list), `{"position":"aO"}`} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/v1/tasks/"+id.String(), strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusNoContent {
+			t.Fatalf("PATCH returned %d: %s", rr.Code, rr.Body.String())
+		}
+	}
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/sync", strings.NewReader(`{"cursor":{}}`))
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	var resp struct {
+		Events []eventstore.Event `json:"events"`
+	}
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || len(resp.Events) != 4 {
+		t.Fatalf("sync returned %d with %d events, want 200 and four events", rr.Code, len(resp.Events))
+	}
+	move, reorder := resp.Events[2], resp.Events[3]
+	var payload domain.TaskReorderedPayload
+	if move.EventType != eventstore.EventTaskMoved || reorder.EventType != eventstore.EventTaskReordered ||
+		reorder.AggregateID != id || reorder.Version != 3 || json.Unmarshal(reorder.Data, &payload) != nil || payload.Position != "aO" {
+		t.Fatal("expected a move followed by a position-only event for the same task")
+	}
+
+	h.flushOutbox(t)
+	h.drainProjections(t)
+	var position string
+	var listID uuid.UUID
+	if err := h.pool.QueryRow(ctx, "SELECT position, list_id FROM tasks WHERE id=$1 AND user_id=$2", id, h.userID).Scan(&position, &listID); err != nil {
+		t.Fatal(err)
+	}
+	if position != "aO" || listID != list {
+		t.Errorf("projected position %q, list %s, want aO in %s", position, listID, list)
 	}
 }
