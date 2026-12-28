@@ -103,17 +103,21 @@ func TestSyncPushFlow(t *testing.T) {
 
 	// Verify task in read model
 	var title string
+	var priority domain.Priority
 	var readDueDate *time.Time
 	err = h.pool.QueryRow(ctx,
-		`SELECT title, due_date FROM tasks WHERE id = $1 AND user_id = $2`,
+		`SELECT title, priority, due_date FROM tasks WHERE id = $1 AND user_id = $2`,
 		taskID, h.userID,
-	).Scan(&title, &readDueDate)
+	).Scan(&title, &priority, &readDueDate)
 	if err != nil {
 		t.Fatalf("reading task from read model: %v", err)
 	}
 
 	if title != "Sync test task" {
 		t.Errorf("title = %q, want %q", title, "Sync test task")
+	}
+	if priority != domain.PriorityLow {
+		t.Errorf("priority = %d, want %d", priority, domain.PriorityLow)
 	}
 	if readDueDate == nil || readDueDate.Format("2006-01-02") != dueDate {
 		t.Errorf("due_date = %v, want %s", readDueDate, dueDate)
@@ -214,6 +218,8 @@ func TestSyncRetryAndAtomicEdit(t *testing.T) {
 		send(edit, "UpdateTask", map[string]any{"title": "Saved", "description": "Notes"}, false)
 	}
 	send(uuid.New(), "UpdateTask", map[string]any{"title": "Partial", "due_time": "invalid"}, true)
+	send(uuid.New(), "UpdateTask", map[string]any{"title": "Partial", "description": false}, true)
+	send(uuid.New(), "UpdateTask", map[string]any{"title": "Partial", "priority": 1.5}, true)
 	events, err := h.store.LoadByAggregate(ctx, id)
 	if err != nil || len(events) != 3 {
 		t.Fatalf("got %d events, want 3, err %v", len(events), err)
