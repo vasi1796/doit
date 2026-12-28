@@ -195,9 +195,12 @@ Set `DEPLOY_WEBHOOK_SECRET` in `.env`, then configure GitHub:
 
 The `deployer` receiver verifies the GitHub signature and ignores other
 branches. For a signed push to `main`, it connects to a Unix socket shared
-with `deploy-worker`. The worker reads no request data. It accepts one job
-at a time (200), rejects overlaps (409) and has no HTTP listener. The receiver
-returns 503 if the worker is unavailable or the webhook secret is empty.
+with `deploy-worker`. The worker reads no request data and has no HTTP
+listener. HTTP 200 acknowledges a deployment request. If a deployment is
+running, the worker schedules one follow-up. Further pushes share that
+pending run because it fetches the latest `main` when it starts. The
+receiver returns 503 if the worker is unavailable or the webhook secret
+is empty.
 An empty secret disables the worker listener as well.
 
 Only the worker has the Docker socket and writable checkout. Treat the worker
@@ -213,6 +216,24 @@ services. `DEPLOY_TIMEOUT` bounds the job (default `30m`). Check
 The worker uses the Compose project name `doit`. Use a checkout directory
 named `doit` or set `COMPOSE_PROJECT_NAME=doit` in `.env` so host commands
 target the same project.
+
+### Enable queued deployments on an existing split installation
+
+The webhook updates application services only. After the merge, wait for
+the current deployment to finish and confirm the deployed checkout contains
+the worker change. From that checkout, rebuild just the private worker.
+
+```bash
+docker compose up -d --build --no-deps deploy-worker
+docker compose ps deploy-worker
+```
+
+The existing receiver is compatible. Older workers return HTTP 409 on
+overlap. The pending signal is held in memory, so a restart can lose it.
+After a restart or a rejected delivery, compare the deployed revision
+with the latest `main` and redeliver the latest push in GitHub if needed.
+Check the worker logs for completion as well as the Git revision, since
+the checkout advances before the build finishes.
 
 ### Upgrade from the combined webhook
 
