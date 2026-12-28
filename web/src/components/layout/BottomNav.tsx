@@ -1,4 +1,5 @@
 import { NavLink } from 'react-router'
+import type { TaskCounts } from '../../hooks/useLayoutContext'
 import { useSyncStatus } from '../../hooks/useSyncStatus'
 
 const TABS = [
@@ -6,14 +7,16 @@ const TABS = [
   { to: '/today', label: 'Today', countKey: 'today', icon: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z' },
   { to: '/upcoming', label: 'Upcoming', countKey: 'upcoming', icon: 'M13 17l5-5-5-5M6 17l5-5-5-5' },
   { to: '/completed', label: 'Done', countKey: null, icon: 'M9 12l2 2 4-4m6 2a9 9 0 1 1-18 0 9 9 0 0 1 18 0z' },
-]
+] as const
 
 interface BottomNavProps {
-  taskCounts: { inbox: number; today: number; upcoming: number }
+  taskCounts: TaskCounts
+  menuRef: React.RefObject<HTMLButtonElement | null>
+  menuOpen: boolean
   onMenuToggle: () => void
 }
 
-export function BottomNav({ taskCounts, onMenuToggle }: BottomNavProps) {
+export function BottomNav({ taskCounts, menuOpen, menuRef, onMenuToggle }: BottomNavProps) {
   const { state } = useSyncStatus()
 
   return (
@@ -34,7 +37,7 @@ export function BottomNav({ taskCounts, onMenuToggle }: BottomNavProps) {
         </div>
       )}
       {TABS.map((tab) => {
-        const count = tab.countKey ? taskCounts[tab.countKey as keyof typeof taskCounts] : 0
+        const count = tab.countKey ? taskCounts[tab.countKey] : 0
         const isTodayTab = tab.to === '/today'
         return (
           <NavLink
@@ -68,6 +71,9 @@ export function BottomNav({ taskCounts, onMenuToggle }: BottomNavProps) {
       {/* More button — opens sidebar drawer with lists, labels, trash */}
       <button
         type="button"
+        ref={menuRef}
+        aria-expanded={menuOpen}
+        aria-controls="app-sidebar"
         onClick={onMenuToggle}
         className="flex-1 flex flex-col items-center justify-center min-h-[50px] pt-1.5 pb-1 text-text-secondary"
         aria-label="More"

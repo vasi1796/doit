@@ -15,6 +15,7 @@ import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinat
 import { computeDropPosition, healMissingPositions } from '../../utils/reorder'
 import * as operations from '../../db/operations'
 import { signOut } from '../../session'
+import type { TaskCounts } from '../../hooks/useLayoutContext'
 import { useToast } from '../../hooks/useToast'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { ContextMenu } from '../common/ContextMenu'
@@ -43,16 +44,11 @@ const BOTTOM_ITEMS = [
   { to: '/trash', label: 'Trash', icon: 'M19 7l-.867 12.142A2 2 0 0 1 16.138 21H7.862a2 2 0 0 1-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v3M4 7h16' },
 ]
 
-interface SidebarProps {
+export interface SidebarProps {
   lists: List[]
   labels: Label[]
-  taskCounts: {
-    inbox: number
-    today: number
-    upcoming: number
-    byList: Record<string, number>
-  }
-  onSearchOpen?: () => void
+  taskCounts: TaskCounts
+  onSearchOpen: () => void
 }
 
 export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProps) {
