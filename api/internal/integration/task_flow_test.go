@@ -318,6 +318,49 @@ func TestRecurringRedeliveryIdempotent(t *testing.T) {
 	}
 }
 
+func TestRecompletePreservesNextOccurrence(t *testing.T) {
+	h := setupHarness(t)
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := uuid.New()
+	due := time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
+	must(h.cmdHandler.CreateTask(ctx, domain.CreateTask{
+		TaskID: id, UserID: h.userID, Title: "Report", Position: "a",
+		DueDate: &due, RecurrenceRule: domain.RecurrenceWeekly,
+	}))
+	complete := func(task uuid.UUID) {
+		t.Helper()
+		must(h.cmdHandler.CompleteTask(ctx, task, h.userID, domain.CompleteTask{CompletedAt: time.Now().UTC()}))
+		h.flushOutbox(t)
+		h.drainRecurring(t)
+		h.flushOutbox(t)
+		h.drainProjections(t)
+	}
+	complete(id)
+	var next uuid.UUID
+	must(h.pool.QueryRow(ctx, `SELECT id FROM tasks WHERE user_id=$1 AND NOT is_completed`, h.userID).Scan(&next))
+	must(h.cmdHandler.UpdateTask(ctx, next, h.userID, domain.UpdateTask{Title: &domain.UpdateTaskTitle{Title: "Edited"}}))
+	must(h.cmdHandler.UncompleteTask(ctx, id, h.userID, domain.UncompleteTask{}))
+	complete(id)
+	var count, edited int
+	must(h.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE id=$2 AND title='Edited')
+		FROM tasks WHERE user_id=$1 AND NOT is_completed`, h.userID, next).Scan(&count, &edited))
+	if count != 1 || edited != 1 {
+		t.Fatalf("got %d active tasks, %d edited, want only the edited successor", count, edited)
+	}
+	complete(next)
+	must(h.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE user_id=$1 AND due_date=$2 AND NOT is_completed`,
+		h.userID, due.AddDate(0, 0, 14)).Scan(&count))
+	if count != 1 {
+		t.Fatalf("following week has %d tasks, want one", count)
+	}
+}
+
 func TestRecurringAfterListAndLabelDeletion(t *testing.T) {
 	h := setupHarness(t)
 	ctx := context.Background()

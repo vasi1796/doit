@@ -27,11 +27,28 @@ type TaskCreator interface {
 // a different namespace would break redelivery deduplication for in-flight events.
 var taskIDNamespace = uuid.MustParse("9e2f3f9a-1b6c-4b8e-9f0d-7c2a5d4e6f81")
 
-// NextTaskID derives the next occurrence's task ID from the TaskCompleted
-// event that triggered it, so a redelivered message replays into the same
-// aggregate ID and is rejected by the event store's version constraint.
+// NextTaskID keeps the original completion-based ID so old deliveries and
+// retries still hit the same aggregate and its unique version constraint.
 func NextTaskID(completedEventID uuid.UUID) uuid.UUID {
 	return uuid.NewSHA1(taskIDNamespace, completedEventID[:])
+}
+
+// Only the first completion with a schedule can start the next occurrence.
+// Replay in version order up to that point so late deliveries cannot borrow
+// a later edit or fork the series after the task is reopened.
+func scheduledTask(events []eventstore.Event, em broker.EventMessage) *domain.TaskAggregate {
+	agg := domain.NewTaskAggregate()
+	for _, e := range events {
+		agg.Apply(e)
+		if e.EventType != eventstore.EventTaskCompleted || agg.RecurrenceRule() == domain.RecurrenceNone || agg.DueDate() == nil {
+			continue
+		}
+		if e.ID == em.EventID && e.UserID == em.UserID {
+			return agg
+		}
+		break
+	}
+	return nil
 }
 
 // Handle creates the next occurrence for a completed recurring task as a
@@ -42,16 +59,8 @@ func Handle(ctx context.Context, store EventLoader, cmds TaskCreator, em broker.
 	if err != nil {
 		return err
 	}
-	if len(events) == 0 {
-		return nil
-	}
-
-	agg := domain.NewTaskAggregate()
-	for _, e := range events {
-		agg.Apply(e)
-	}
-
-	if agg.RecurrenceRule() == domain.RecurrenceNone || agg.DueDate() == nil {
+	agg := scheduledTask(events, em)
+	if agg == nil {
 		return nil
 	}
 
