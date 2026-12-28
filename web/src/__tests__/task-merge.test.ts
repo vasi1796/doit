@@ -28,6 +28,7 @@ vi.mock('../db/database', async (importOriginal) => {
   return {
     TASK_LWW_FIELDS,
     db: {
+      transaction: (_mode: string, _tables: unknown[], run: () => Promise<void>) => run(),
       tasks: makeTable(tasks),
       lists: makeTable(lists),
       labels: makeTable(labels),

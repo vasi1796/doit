@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { motion } from 'framer-motion'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { Sidebar } from './Sidebar'
 import { BottomNav } from './BottomNav'
 import { QuickAdd } from '../tasks/QuickAdd'
 import { useLists } from '../../hooks/useLists'
 import { useLabels } from '../../hooks/useLabels'
 import { useTasks } from '../../hooks/useTasks'
+import { db } from '../../db/database'
 import { initialSync } from '../../db/initial-sync'
 import { ensureDbOwner, OwnerCheckError } from '../../db/ensure-owner'
 import { SyncEngine } from '../../db/sync-engine'
@@ -195,11 +197,10 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
 // ---------------------------------------------------------------------------
 
 export function AppLayout() {
-  const { lists } = useLists()
-  const { labels } = useLabels()
-  const { tasks } = useTasks({ completed: false })
-  const quickAddRef = useRef<{ focus: () => void } | null>(null)
-  const location = useLocation()
+  // Keep cached views available while reconnecting. On an empty device,
+  // wait for the seed before mounting views that would show an empty list.
+  const cached = useLiveQuery(async () => !!(await db.syncState.get('cursor')))
+  const [boot, setBoot] = useState<'loading' | 'ready' | 'paused'>('loading')
 
   // Verify the DB belongs to the signed-in account, populate IndexedDB from
   // the server, then start the sync engine — strictly in that order, so a
@@ -208,26 +209,48 @@ export function AppLayout() {
   useEffect(() => {
     const engine = new SyncEngine()
     engine.setNotifier((message) => toast(message, 'error'))
-    setSyncEngine(engine)
+    let cancelled = false
     ensureDbOwner()
-      .then(() =>
-        initialSync()
-          .then(() => engine.start())
-          .catch(() => engine.start()), // may be offline — sync retries
-      )
+      .then(async () => {
+        if (cancelled) return
+        await initialSync().catch(() => {}) // may be offline — sync retries
+        if (cancelled) return
+        setSyncEngine(engine)
+        engine.start()
+        setBoot('ready')
+      })
       .catch((err) => {
-        // Owner unresolved (or session expired mid-redirect): flushing the
-        // queue here could push another account's ops under this cookie.
+        if (cancelled) return
+        setBoot('paused')
         if (err instanceof OwnerCheckError) {
           toast('Could not verify your account — sync is paused, reload to retry', 'error')
         }
       })
 
     return () => {
+      cancelled = true
       engine.stop()
       setSyncEngine(null)
     }
   }, [toast])
+
+  if (!cached && boot !== 'ready') {
+    if (cached === undefined && boot === 'loading') return null
+    return (
+      <main className="grid min-h-screen place-items-center text-sm text-text-secondary">
+        <span role="status">{boot === 'paused' ? 'Sync paused. Reload to retry.' : 'Loading tasks…'}</span>
+      </main>
+    )
+  }
+  return <TaskLayout />
+}
+
+function TaskLayout() {
+  const { lists } = useLists()
+  const { labels } = useLabels()
+  const { tasks } = useTasks({ completed: false })
+  const quickAddRef = useRef<{ focus: () => void } | null>(null)
+  const location = useLocation()
 
   const taskCounts = useTaskCounts(tasks)
   const { drawerOpen, toggleDrawer, closeDrawer } = useMobileDrawer(location.pathname)

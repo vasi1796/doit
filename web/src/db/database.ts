@@ -29,6 +29,7 @@ export interface SyncOp {
 /** Tracks the last sync point for incremental pull. */
 export interface SyncCursor {
   key: string  // always 'cursor'
+  eventCursor?: boolean  // absent on REST seeds and legacy wall-clock cursors
   hlcTime: number
   hlcCounter: number
 }

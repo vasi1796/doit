@@ -81,7 +81,7 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
       } else {
         setCompleting(true)
         await operations.completeTask(task.id)
-        if (task.recurrence_rule) toast('Done! Next occurrence created', 'success')
+        if (task.recurrence_rule) toast('Recurring task completed', 'success')
       }
     } catch (err) {
       setCompleting(false)
@@ -96,7 +96,7 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
       setCompleting(true)
       try {
         await operations.completeTask(task.id)
-        if (task.recurrence_rule) toast('Done! Next occurrence created', 'success')
+        if (task.recurrence_rule) toast('Recurring task completed', 'success')
       } catch (err) {
         setCompleting(false)
         toast(err instanceof Error ? err.message : 'Failed', 'error')
