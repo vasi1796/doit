@@ -29,7 +29,7 @@ type stubCreator struct {
 	calls []domain.CreateTask
 }
 
-func (s *stubCreator) CreateTask(_ context.Context, cmd domain.CreateTask) error {
+func (s *stubCreator) CreateNextOccurrence(_ context.Context, cmd domain.CreateTask) error {
 	s.calls = append(s.calls, cmd)
 	return s.err
 }
@@ -150,7 +150,7 @@ func TestHandle(t *testing.T) {
 				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
 			}
 			if len(creator.calls) != tc.wantCreates {
-				t.Fatalf("CreateTask called %d times, want %d", len(creator.calls), tc.wantCreates)
+				t.Fatalf("CreateNextOccurrence called %d times, want %d", len(creator.calls), tc.wantCreates)
 			}
 			if tc.wantCreates == 1 && tc.createErr == nil {
 				cmd := creator.calls[0]

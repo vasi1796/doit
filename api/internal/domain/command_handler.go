@@ -45,6 +45,13 @@ func (h *CommandHandler) appendWithOutbox(ctx context.Context, events []eventsto
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
+	if err := h.appendInTx(ctx, tx, events); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (h *CommandHandler) appendInTx(ctx context.Context, tx pgx.Tx, events []eventstore.Event) error {
 	if err := h.store.AppendTx(ctx, tx, events); err != nil {
 		if errors.Is(err, eventstore.ErrVersionConflict) {
 			return ErrVersionConflict
@@ -54,7 +61,7 @@ func (h *CommandHandler) appendWithOutbox(ctx context.Context, events []eventsto
 	if err := h.store.InsertOutbox(ctx, tx, events); err != nil {
 		return fmt.Errorf("inserting outbox: %w", err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (h *CommandHandler) CreateTask(ctx context.Context, cmd CreateTask) error {
@@ -64,6 +71,46 @@ func (h *CommandHandler) CreateTask(ctx context.Context, cmd CreateTask) error {
 		return err
 	}
 	return h.appendWithOutbox(ctx, events)
+}
+
+// CreateNextOccurrence copies only references that still belong to the user.
+// Deleting a list or label does not rewrite the original task's history.
+func (h *CommandHandler) CreateNextOccurrence(ctx context.Context, cmd CreateTask) error {
+	if cmd.ListID == nil && len(cmd.Labels) == 0 {
+		return h.CreateTask(ctx, cmd)
+	}
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning next occurrence: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	ids := append([]uuid.UUID(nil), cmd.Labels...)
+	if cmd.ListID != nil {
+		ids = append(ids, *cmd.ListID)
+	}
+	active, err := eventstore.ActiveReferencesTx(ctx, tx, cmd.UserID, ids)
+	if err != nil {
+		return fmt.Errorf("checking next occurrence references: %w", err)
+	}
+	if cmd.ListID != nil && active[*cmd.ListID] != eventstore.AggregateTypeList {
+		cmd.ListID = nil
+	}
+	labels := cmd.Labels
+	cmd.Labels = nil
+	for _, id := range labels {
+		if active[id] == eventstore.AggregateTypeLabel {
+			cmd.Labels = append(cmd.Labels, id)
+		}
+	}
+	events, err := NewTaskAggregate().HandleCreate(cmd, h.clock.Now())
+	if err != nil {
+		return err
+	}
+	if err := h.appendInTx(ctx, tx, events); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (h *CommandHandler) CompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd CompleteTask) error {
