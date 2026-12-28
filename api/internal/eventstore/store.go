@@ -73,14 +73,51 @@ func SyncPosition(timestamp time.Time, counter int) (time.Time, int) {
 	return timestamp, counter
 }
 
+func lockUserStream(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, userID.String()); err != nil {
+		return fmt.Errorf("locking user event stream: %w", err)
+	}
+	return nil
+}
+
+// ActiveReferencesTx checks the event log because list and label projections
+// can lag behind a completion. Hold the same per-user lock as AppendTx so
+// deletion cannot slip between the lookup and the new task's append.
+func ActiveReferencesTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]AggregateType, error) {
+	if err := lockUserStream(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT created.aggregate_id, created.aggregate_type
+ FROM events created
+ WHERE created.user_id=$1 AND created.aggregate_id=ANY($2)
+ AND created.event_type IN ('ListCreated','LabelCreated')
+ AND NOT EXISTS (SELECT 1 FROM events deleted
+ WHERE deleted.aggregate_id=created.aggregate_id AND deleted.user_id=$1
+ AND deleted.event_type IN ('ListDeleted','LabelDeleted'))`, userID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("querying active references: %w", err)
+	}
+	defer rows.Close()
+	active := make(map[uuid.UUID]AggregateType)
+	for rows.Next() {
+		var id uuid.UUID
+		var kind AggregateType
+		if err := rows.Scan(&id, &kind); err != nil {
+			return nil, fmt.Errorf("scanning task reference: %w", err)
+		}
+		active[id] = kind
+	}
+	return active, rows.Err()
+}
+
 // orderForSync gives the API and recurring worker a shared per-user HLC.
 // Both can timestamp a command before another writer commits. Serialise just
 // the append, then read the last committed HLC in a fresh READ COMMITTED
 // statement. A pull can now safely resume after its last visible event.
 func orderForSync(ctx context.Context, tx pgx.Tx, events []Event) error {
 	userID := events[0].UserID
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, userID.String()); err != nil {
-		return fmt.Errorf("locking user event stream: %w", err)
+	if err := lockUserStream(ctx, tx, userID); err != nil {
+		return err
 	}
 	var last time.Time
 	var counter int

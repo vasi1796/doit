@@ -314,3 +314,41 @@ func TestRecurringRedeliveryIdempotent(t *testing.T) {
 		t.Errorf("redelivery appended events: %d, want %d", len(second), len(first))
 	}
 }
+
+func TestRecurringAfterListAndLabelDeletion(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+	id, list, keep, drop := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(h.cmdHandler.CreateList(ctx, domain.CreateList{UserID: h.userID, ListID: list, Name: "Project", Position: "a"}))
+	for i, label := range []uuid.UUID{keep, drop} {
+		must(h.cmdHandler.CreateLabel(ctx, domain.CreateLabel{UserID: h.userID, LabelID: label, Name: []string{"Keep", "Drop"}[i], Position: "a"}))
+	}
+	must(h.cmdHandler.CreateTask(ctx, domain.CreateTask{UserID: h.userID, TaskID: id, ListID: &list, Labels: []uuid.UUID{keep, drop}, Title: "Weekly", Position: "a", DueDate: &now, RecurrenceRule: domain.RecurrenceWeekly}))
+	must(h.cmdHandler.DeleteList(ctx, list, h.userID, domain.DeleteList{DeletedAt: now}))
+	must(h.cmdHandler.DeleteLabel(ctx, drop, h.userID, domain.DeleteLabel{DeletedAt: now}))
+	must(h.cmdHandler.CompleteTask(ctx, id, h.userID, domain.CompleteTask{CompletedAt: now}))
+
+	// Run the recurrence worker before projecting any of the above events.
+	h.flushOutbox(t)
+	h.drainRecurring(t)
+	h.flushOutbox(t)
+	h.drainProjections(t)
+	var next uuid.UUID
+	must(h.pool.QueryRow(ctx, `SELECT id FROM tasks WHERE user_id=$1 AND id<>$2 AND list_id IS NULL AND NOT is_completed`, h.userID, id).Scan(&next))
+	events, err := h.store.LoadByAggregate(ctx, next)
+	must(err)
+	agg := domain.NewTaskAggregate()
+	for _, e := range events {
+		agg.Apply(e)
+	}
+	if agg.ListID() != nil || len(agg.Labels()) != 1 || agg.Labels()[0] != keep {
+		t.Fatal("next occurrence should be in Inbox with only the active label")
+	}
+}

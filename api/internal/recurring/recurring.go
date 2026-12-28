@@ -20,7 +20,7 @@ type EventLoader interface {
 
 // TaskCreator dispatches task creation commands.
 type TaskCreator interface {
-	CreateTask(ctx context.Context, cmd domain.CreateTask) error
+	CreateNextOccurrence(ctx context.Context, cmd domain.CreateTask) error
 }
 
 // taskIDNamespace seeds deterministic next-occurrence IDs. Never change it:
@@ -71,7 +71,7 @@ func Handle(ctx context.Context, store EventLoader, cmds TaskCreator, em broker.
 		Labels:         agg.Labels(),
 	}
 
-	if err := cmds.CreateTask(ctx, cmd); err != nil {
+	if err := cmds.CreateNextOccurrence(ctx, cmd); err != nil {
 		if errors.Is(err, domain.ErrVersionConflict) {
 			logger.Debug().
 				Str("original_task", em.AggregateID.String()).
