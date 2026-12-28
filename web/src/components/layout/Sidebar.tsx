@@ -15,7 +15,7 @@ import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinat
 import { computeDropPosition, healMissingPositions } from '../../utils/reorder'
 import * as operations from '../../db/operations'
 import { signOut } from '../../session'
-import { useToast } from '../common/Toast'
+import { useToast } from '../../hooks/useToast'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { ContextMenu } from '../common/ContextMenu'
 import { EditNameColourDialog } from '../common/EditNameColourDialog'

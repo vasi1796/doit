@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useToast } from '../common/Toast'
+import { useToast } from '../../hooks/useToast'
 import { isPushSupported, isPushSubscribed, subscribeToPush, unsubscribeFromPush } from '../../push'
 
 export function NotificationToggle() {

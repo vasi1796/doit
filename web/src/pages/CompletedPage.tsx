@@ -1,7 +1,7 @@
 import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useMemo } from 'react'
 import { useTasks } from '../hooks/useTasks'
-import { useLayoutContext } from '../components/layout/AppLayout'
+import { useLayoutContext } from '../hooks/useLayoutContext'
 import { TaskList } from '../components/tasks/TaskList'
 import { groupByCompletion, type CompletedTimeGroup } from '../utils/date'
 

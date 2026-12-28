@@ -1,27 +1,11 @@
-import { createContext, useCallback, useContext, useState } from 'react'
-
-type ToastType = 'success' | 'error' | 'info'
-
-interface ToastAction {
-  label: string
-  onClick: () => void
-}
+import { useCallback, useState } from 'react'
+import { ToastContext, type ToastAction, type ToastType } from '../../hooks/useToast'
 
 interface Toast {
   id: number
   message: string
   type: ToastType
   action?: ToastAction
-}
-
-interface ToastContextValue {
-  toast: (message: string, type?: ToastType, action?: ToastAction) => void
-}
-
-const ToastContext = createContext<ToastContextValue>({ toast: () => {} })
-
-export function useToast() {
-  return useContext(ToastContext)
 }
 
 let nextId = 0

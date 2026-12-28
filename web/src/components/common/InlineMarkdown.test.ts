@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseInlineMarkdown } from './InlineMarkdown'
+import { parseInlineMarkdown } from './parseInlineMarkdown'
 
 describe('parseInlineMarkdown', () => {
   it('returns plain text for no markdown', () => {

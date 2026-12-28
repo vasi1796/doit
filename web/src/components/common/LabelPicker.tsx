@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import * as operations from '../../db/operations'
-import { useToast } from './Toast'
+import { useToast } from '../../hooks/useToast'
 import { ColorSwatchRow } from './ColorSwatchRow'
 import type { Label } from '../../api/types'
 import { PRESET_COLORS, COLORS } from '../../constants'

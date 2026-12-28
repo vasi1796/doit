@@ -1,7 +1,7 @@
 import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useState, useMemo } from 'react'
 import { useTasks } from '../hooks/useTasks'
-import { useLayoutContext } from '../components/layout/AppLayout'
+import { useLayoutContext } from '../hooks/useLayoutContext'
 import { InlineMarkdown } from '../components/common/InlineMarkdown'
 import { PRIORITY_COLORS } from '../constants'
 import { toDateStr } from '../utils/date'

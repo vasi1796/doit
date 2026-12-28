@@ -1,11 +1,12 @@
 import { FailedChanges } from '../common/FailedChanges'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Sidebar } from './Sidebar'
 import { BottomNav } from './BottomNav'
 import { QuickAdd } from '../tasks/QuickAdd'
+import { LayoutCtx, type TaskCounts } from '../../hooks/useLayoutContext'
 import { useLists } from '../../hooks/useLists'
 import { useLabels } from '../../hooks/useLabels'
 import { useTasks } from '../../hooks/useTasks'
@@ -14,7 +15,7 @@ import { initialSync } from '../../db/initial-sync'
 import { ensureDbOwner, OwnerCheckError } from '../../db/ensure-owner'
 import { SyncEngine } from '../../db/sync-engine'
 import { setSyncEngine } from '../../db/sync-instance'
-import { useToast } from '../common/Toast'
+import { useToast } from '../../hooks/useToast'
 import { TaskLoadingScreen } from '../common/TaskLoadingScreen'
 import { InstallBanner } from '../common/InstallBanner'
 import { useLocalDay } from '../../hooks/useLocalDay'
@@ -22,38 +23,6 @@ import { toDateStr, todayStr } from '../../utils/date'
 import { SearchOverlay } from '../common/SearchOverlay'
 import { TaskDetail } from '../tasks/TaskDetail'
 import type { List, Label, Task } from '../../api/types'
-
-interface TaskCounts {
-  inbox: number
-  today: number
-  upcoming: number
-  byList: Record<string, number>
-}
-
-interface LayoutContext {
-  today: string
-  lists: List[]
-  labels: Label[]
-  quickAddRef: React.RefObject<{ focus: () => void } | null>
-  taskCounts: TaskCounts
-  /** Currently open task (three-column panel on desktop, modal on smaller). null = closed. */
-  selectedTaskId: string | null
-  selectTask: (id: string | null) => void
-}
-
-const LayoutCtx = createContext<LayoutContext>({
-  today: todayStr(),
-  lists: [],
-  labels: [],
-  quickAddRef: { current: null },
-  taskCounts: { inbox: 0, today: 0, upcoming: 0, byList: {} },
-  selectedTaskId: null,
-  selectTask: () => {},
-})
-
-export function useLayoutContext() {
-  return useContext(LayoutCtx)
-}
 
 // ---------------------------------------------------------------------------
 // Extracted hooks (co-located — tightly coupled to AppLayout)

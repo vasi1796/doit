@@ -1,7 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type SyncOp } from '../../db/database'
 import { getSyncEngine } from '../../db/sync-instance'
-import { useToast } from './Toast'
+import { useToast } from '../../hooks/useToast'
 
 export function FailedChanges() {
   const failed = useLiveQuery(() => db.syncQueue.filter(op => !!op.failure).toArray())

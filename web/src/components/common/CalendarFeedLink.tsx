@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useToast } from './Toast'
+import { useToast } from '../../hooks/useToast'
 import { authAwareFetch } from '../../api/http'
 
 export function CalendarFeedLink() {
