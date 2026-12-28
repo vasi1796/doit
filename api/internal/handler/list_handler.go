@@ -126,9 +126,5 @@ func (h *ListHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.DeleteList(r.Context(), listID, userID, domain.DeleteList{
 		DeletedAt: time.Now().UTC(),
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }

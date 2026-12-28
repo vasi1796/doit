@@ -43,6 +43,16 @@ func NewTaskHandler(cmds TaskCommander, pool *pgxpool.Pool, logger zerolog.Logge
 	return &TaskHandler{cmds: cmds, pool: pool, logger: logger}
 }
 
+// Authenticate before parsing the task ID, including on nested routes.
+func (h *TaskHandler) taskIDs(w http.ResponseWriter, r *http.Request) (taskID, userID uuid.UUID, ok bool) {
+	userID, ok = requireUserID(w, h.logger, r)
+	if !ok {
+		return uuid.Nil, uuid.Nil, false
+	}
+	taskID, ok = parseUUID(w, h.logger, r, "id")
+	return taskID, userID, ok
+}
+
 // Request and response types are generated from api/openapi.yaml
 // in openapi_types.gen.go. Do not define them here.
 
@@ -58,14 +68,9 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var dueDate *time.Time
-	if req.DueDate != nil && *req.DueDate != "" {
-		parsed, err := time.Parse("2006-01-02", *req.DueDate)
-		if err != nil {
-			writeError(w, h.logger, http.StatusBadRequest, "invalid due_date format, expected YYYY-MM-DD")
-			return
-		}
-		dueDate = &parsed
+	dueDate, err := parseTaskDueDate(req.DueDate)
+	if mapDomainError(w, h.logger, err) {
+		return
 	}
 
 	var description string
@@ -93,18 +98,22 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.logger, http.StatusCreated, map[string]string{"id": taskID.String()})
 }
 
-// Keep the position used by existing sync clients that only specify a list.
-func defaultMovePosition() string {
-	return strconv.FormatInt(time.Now().UnixMilli(), 10)
+var errInvalidDueDate = errors.New("invalid due_date format, expected YYYY-MM-DD")
+
+func parseTaskDueDate(value *string) (*time.Time, error) {
+	if value == nil || *value == "" {
+		return nil, nil
+	}
+	date, err := time.Parse(time.DateOnly, *value)
+	if err != nil {
+		return nil, errInvalidDueDate
+	}
+	return &date, nil
 }
 
 // Update handles PATCH /api/v1/tasks/{id}
 func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -113,8 +122,16 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	patch, err := taskUpdateCommand(req, req.ListId != nil)
+	if mapDomainError(w, h.logger, err) {
+		return
+	}
+	writeCommandResult(w, h.logger, h.cmds.UpdateTask(r.Context(), taskID, userID, patch))
+}
 
+// Sync can explicitly move a task to Inbox with a null list ID. REST
+// treats a null ID as omitted, so each caller supplies the field presence.
+func taskUpdateCommand(req UpdateTaskRequest, listProvided bool) (domain.UpdateTask, error) {
 	var patch domain.UpdateTask
 	if req.Title != nil {
 		patch.Title = &domain.UpdateTaskTitle{Title: *req.Title}
@@ -126,14 +143,9 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		patch.Priority = &domain.UpdateTaskPriority{Priority: domain.Priority(*req.Priority)}
 	}
 	if req.DueDate != nil {
-		var dueDate *time.Time
-		if *req.DueDate != "" {
-			parsed, err := time.Parse("2006-01-02", *req.DueDate)
-			if err != nil {
-				writeError(w, h.logger, http.StatusBadRequest, "invalid due_date format, expected YYYY-MM-DD")
-				return
-			}
-			dueDate = &parsed
+		dueDate, err := parseTaskDueDate(req.DueDate)
+		if err != nil {
+			return domain.UpdateTask{}, err
 		}
 		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
 	}
@@ -150,28 +162,21 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Position != nil {
 		position = *req.Position
 	}
-	if req.ListId != nil {
+	if listProvided {
 		if position == "" {
-			position = defaultMovePosition()
+			// Existing clients can specify a destination without a position.
+			position = strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
 		patch.Move = &domain.MoveTask{ListID: req.ListId, Position: position}
 	} else if position != "" {
 		patch.Reorder = &domain.ReorderTask{Position: position}
 	}
-	if mapDomainError(w, h.logger, h.cmds.UpdateTask(ctx, taskID, userID, patch)) {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return patch, nil
 }
 
 // Delete handles DELETE /api/v1/tasks/{id}
 func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -179,41 +184,23 @@ func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.DeleteTask(r.Context(), taskID, userID, domain.DeleteTask{
 		DeletedAt: time.Now().UTC(),
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // Restore handles POST /api/v1/tasks/{id}/restore
 func (h *TaskHandler) Restore(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
 
 	err := h.cmds.RestoreTask(r.Context(), taskID, userID, domain.RestoreTask{})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // Complete handles POST /api/v1/tasks/{id}/complete
 func (h *TaskHandler) Complete(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -221,41 +208,23 @@ func (h *TaskHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.CompleteTask(r.Context(), taskID, userID, domain.CompleteTask{
 		CompletedAt: time.Now().UTC(),
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // Uncomplete handles POST /api/v1/tasks/{id}/uncomplete
 func (h *TaskHandler) Uncomplete(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
 
 	err := h.cmds.UncompleteTask(r.Context(), taskID, userID, domain.UncompleteTask{})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // CreateSubtask handles POST /api/v1/tasks/{id}/subtasks
 func (h *TaskHandler) CreateSubtask(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -280,12 +249,7 @@ func (h *TaskHandler) CreateSubtask(w http.ResponseWriter, r *http.Request) {
 
 // CompleteSubtask handles POST /api/v1/tasks/{id}/subtasks/{sid}/complete
 func (h *TaskHandler) CompleteSubtask(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -297,21 +261,12 @@ func (h *TaskHandler) CompleteSubtask(w http.ResponseWriter, r *http.Request) {
 		SubtaskID:   subtaskID,
 		CompletedAt: time.Now().UTC(),
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // UncompleteSubtask handles POST /api/v1/tasks/{id}/subtasks/{sid}/uncomplete
 func (h *TaskHandler) UncompleteSubtask(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -322,21 +277,12 @@ func (h *TaskHandler) UncompleteSubtask(w http.ResponseWriter, r *http.Request) 
 	err := h.cmds.UncompleteSubtask(r.Context(), taskID, userID, domain.UncompleteSubtask{
 		SubtaskID: subtaskID,
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // UpdateSubtaskTitle handles PATCH /api/v1/tasks/{id}/subtasks/{sid}
 func (h *TaskHandler) UpdateSubtaskTitle(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -354,21 +300,12 @@ func (h *TaskHandler) UpdateSubtaskTitle(w http.ResponseWriter, r *http.Request)
 		SubtaskID: subtaskID,
 		Title:     req.Title,
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // AddLabel handles POST /api/v1/tasks/{id}/labels
 func (h *TaskHandler) AddLabel(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -381,21 +318,12 @@ func (h *TaskHandler) AddLabel(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.AddLabel(r.Context(), taskID, userID, domain.AddLabel{
 		LabelID: req.LabelId,
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // RemoveLabel handles DELETE /api/v1/tasks/{id}/labels/{lid}
 func (h *TaskHandler) RemoveLabel(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}
@@ -407,11 +335,7 @@ func (h *TaskHandler) RemoveLabel(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.RemoveLabel(r.Context(), taskID, userID, domain.RemoveLabel{
 		LabelID: labelID,
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }
 
 // List handles GET /api/v1/tasks
@@ -512,11 +436,7 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Get handles GET /api/v1/tasks/{id}
 func (h *TaskHandler) Get(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, h.logger, r)
-	if !ok {
-		return
-	}
-	taskID, ok := parseUUID(w, h.logger, r, "id")
+	taskID, userID, ok := h.taskIDs(w, r)
 	if !ok {
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -352,6 +353,8 @@ func (m *taskUpdateRecorder) UpdateTask(_ context.Context, _, _ uuid.UUID, cmd d
 
 func TestTaskUpdateViaRESTAndSync(t *testing.T) {
 	userID, taskID, listID := uuid.New(), uuid.New(), uuid.New()
+	date := time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC)
+	dueTime := "09:30"
 	tests := []struct {
 		name string
 		body string
@@ -376,6 +379,17 @@ func TestTaskUpdateViaRESTAndSync(t *testing.T) {
 			name: "move without a position",
 			body: fmt.Sprintf(`{"list_id":%q}`, listID),
 			want: domain.UpdateTask{Move: &domain.MoveTask{ListID: &listID}},
+		},
+		{
+			name: "set notes, schedule and priority together",
+			body: `{"description":"Notes","due_date":"2026-08-10","due_time":"09:30","recurrence_rule":"weekly","priority":2}`,
+			want: domain.UpdateTask{
+				Description: &domain.UpdateTaskDescription{Description: "Notes"},
+				DueDate:     &domain.UpdateTaskDueDate{DueDate: &date},
+				DueTime:     &domain.UpdateTaskDueTime{DueTime: &dueTime},
+				Recurrence:  &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceWeekly},
+				Priority:    &domain.UpdateTaskPriority{Priority: domain.PriorityMedium},
+			},
 		},
 		{
 			name: "clear supplied fields and leave the title and list unchanged",
@@ -422,6 +436,94 @@ func TestTaskUpdateViaRESTAndSync(t *testing.T) {
 				if !reflect.DeepEqual(got, tc.want) {
 					t.Errorf("%s: got %+v, want %+v", transport, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+func TestTaskPatchTreatsNullAsOmitted(t *testing.T) {
+	cmds := &mockTaskCommander{}
+	req := httptest.NewRequest(http.MethodPatch, "/tasks", strings.NewReader(`{"due_date":null,"due_time":null,"list_id":null,"position":"b"}`))
+	req = withChiParam(withUserContext(req, uuid.New()), "id", uuid.NewString())
+	rr := httptest.NewRecorder()
+	NewTaskHandler(cmds, nil, zerolog.Nop()).Update(rr, req)
+	want := domain.UpdateTask{Reorder: &domain.ReorderTask{Position: "b"}}
+	if rr.Code != http.StatusNoContent || !reflect.DeepEqual(cmds.lastCmd, want) {
+		t.Fatalf("PATCH returned %d and dispatched %+v, want 204 and %+v", rr.Code, cmds.lastCmd, want)
+	}
+}
+
+func TestTaskWritesRejectInvalidDatesBeforeDispatch(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPatch} {
+		t.Run(method, func(t *testing.T) {
+			cmds := &mockTaskCommander{}
+			h := NewTaskHandler(cmds, nil, zerolog.Nop())
+			req := httptest.NewRequest(method, "/tasks", strings.NewReader(`{"title":"Partial","due_date":"2026-02-29"}`))
+			req = withUserContext(req, uuid.New())
+			rr := httptest.NewRecorder()
+			if method == http.MethodPost {
+				h.Create(rr, req)
+			} else {
+				h.Update(rr, withChiParam(req, "id", uuid.NewString()))
+			}
+			var response Error
+			if rr.Code != http.StatusBadRequest || json.Unmarshal(rr.Body.Bytes(), &response) != nil ||
+				response.Error != "invalid due_date format, expected YYYY-MM-DD" || cmds.lastCmd != nil {
+				t.Fatalf("invalid date: status %d, body %q, command %T", rr.Code, rr.Body.String(), cmds.lastCmd)
+			}
+		})
+	}
+}
+
+func TestCompleteSubtaskResponses(t *testing.T) {
+	id, sid := uuid.NewString(), uuid.NewString()
+	tests := []struct {
+		name          string
+		task, subtask string
+		signedIn      bool
+		cmdErr        error
+		status        int
+		message       string
+	}{
+		{"authenticate before parsing IDs", "bad", "bad", false, nil, http.StatusUnauthorized, "unauthorized"},
+		{"invalid task", "bad", sid, true, nil, http.StatusBadRequest, "invalid id"},
+		{"invalid subtask", id, "bad", true, nil, http.StatusBadRequest, "invalid sid"},
+		{"missing subtask", id, sid, true, domain.ErrSubtaskNotFound, http.StatusNotFound, domain.ErrSubtaskNotFound.Error()},
+		{"conflict", id, sid, true, domain.ErrVersionConflict, http.StatusConflict, domain.ErrVersionConflict.Error()},
+		{"internal details stay private", id, sid, true, fmt.Errorf("storage unavailable"), http.StatusInternalServerError, "internal error"},
+		{"completed", id, sid, true, nil, http.StatusNoContent, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmds := &mockTaskCommander{err: tc.cmdErr}
+			router := chi.NewRouter()
+			router.Post("/tasks/{id}/subtasks/{sid}/complete", NewTaskHandler(cmds, nil, zerolog.Nop()).CompleteSubtask)
+			req := httptest.NewRequest(http.MethodPost, "/tasks/"+tc.task+"/subtasks/"+tc.subtask+"/complete", nil)
+			if tc.signedIn {
+				req = withUserContext(req, uuid.New())
+			}
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rr.Code, tc.status)
+			}
+			if tc.status == http.StatusNoContent {
+				if rr.Body.Len() != 0 {
+					t.Errorf("unexpected success body %q", rr.Body.String())
+				}
+			} else {
+				var response Error
+				if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil || response.Error != tc.message {
+					t.Errorf("got %q, want error %q", rr.Body.String(), tc.message)
+				}
+			}
+			if tc.status == http.StatusBadRequest || tc.status == http.StatusUnauthorized {
+				if cmds.lastCmd != nil {
+					t.Error("invalid request dispatched a command")
+				}
+			} else if cmd, ok := cmds.lastCmd.(domain.CompleteSubtask); !ok || cmd.SubtaskID.String() != sid {
+				t.Error("expected a completion for the requested subtask")
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -228,6 +229,35 @@ func TestSyncInvalidAggregateID(t *testing.T) {
 	}
 	if len(cmds.calls) != 0 {
 		t.Errorf("calls = %v, want none (operation should be skipped)", cmds.calls)
+	}
+}
+
+func TestSyncWarningsOmitInvalidInput(t *testing.T) {
+	var logs bytes.Buffer
+	h := newTestSyncHandler(&mockSyncCommander{})
+	h.logger = zerolog.New(&logs)
+	const invalid = "untrusted"
+	w := doSyncRequest(t, h, uuid.New(), syncRequest{Operations: []syncOperation{
+		{Type: OpCompleteTask, AggregateID: invalid},
+		{Type: invalid, AggregateID: uuid.NewString()},
+		{Type: OpUpdateTask, AggregateID: uuid.NewString(), Data: syncJSON(t, map[string]string{"due_date": invalid})},
+		{Type: OpAddLabel, AggregateID: uuid.NewString(), Data: syncJSON(t, map[string]string{"label_id": invalid + uuid.NewString()})},
+	}})
+	var resp syncResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !slices.Equal(resp.FailedOps, []int{0, 1, 2, 3}) {
+		t.Fatalf("unexpected sync response: %d %s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(logs.Bytes(), []byte(invalid)) {
+		t.Error("sync warnings included unvalidated request values")
+	}
+	decoder := json.NewDecoder(&logs)
+	for _, i := range resp.FailedOps {
+		var warning struct {
+			Index *int `json:"operation_index"`
+		}
+		if err := decoder.Decode(&warning); err != nil || warning.Index == nil || *warning.Index != i {
+			t.Fatalf("missing warning for operation %d", i)
+		}
 	}
 }
 
@@ -709,6 +739,27 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSyncExplicitClearsPreserveOmittedFields(t *testing.T) {
+	want := domain.UpdateTask{
+		DueDate: &domain.UpdateTaskDueDate{},
+		DueTime: &domain.UpdateTaskDueTime{},
+		Move:    &domain.MoveTask{Position: "b"},
+	}
+	for _, clear := range []any{nil, ""} {
+		cmds := &taskUpdateRecorder{}
+		data := map[string]any{"due_date": clear, "due_time": clear, "list_id": clear, "position": "b"}
+		rr := doSyncRequest(t, newTestSyncHandler(cmds), uuid.New(), syncRequest{Operations: []syncOperation{
+			{Type: OpUpdateTask, AggregateID: uuid.NewString(), Data: syncJSON(t, data)},
+		}})
+		if rr.Code != http.StatusOK || len(cmds.updates) != 1 {
+			t.Fatalf("clear with %#v: status %d, commands %d", clear, rr.Code, len(cmds.updates))
+		}
+		if got := cmds.updates[0]; !reflect.DeepEqual(got, want) {
+			t.Errorf("clear with %#v: got %+v, want %+v", clear, got, want)
+		}
 	}
 }
 
