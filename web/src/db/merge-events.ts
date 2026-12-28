@@ -118,7 +118,7 @@ interface LabelReorderedPayload {
  * A remote event received from the sync response.
  * Matches the Go eventstore.Event JSON shape.
  */
-interface RemoteEvent {
+export interface RemoteEvent {
   id: string
   aggregate_id: string
   aggregate_type: string
@@ -134,9 +134,9 @@ interface RemoteEvent {
  * Commit a pull as one change so live queries never see intermediate history.
  * A failed write aborts the entire batch and leaves the cursor for redelivery.
  */
-export async function mergeRemoteEvents(events: RemoteEvent[], previous?: SyncCursor): Promise<boolean> {
+export async function mergeRemoteEvents(events: RemoteEvent[], previous?: SyncCursor, staged?: { run: string; count: number }): Promise<boolean> {
   try {
-    await db.transaction('rw', [db.tasks, db.lists, db.labels, db.subtasks, db.taskLabels], async () => {
+    await db.transaction('rw', [db.tasks, db.lists, db.labels, db.subtasks, db.taskLabels, db.replayPages], async () => {
       // A legacy wall-clock cursor may have skipped whole worker-created tasks.
       // Replay their history once, without reapplying old edits to existing rows.
       const repair = previous && !previous.eventCursor && previous.hlcTime > 0
@@ -145,14 +145,25 @@ export async function mergeRemoteEvents(events: RemoteEvent[], previous?: SyncCu
             existing: new Set(await db.tasks.toCollection().primaryKeys()),
           }
         : null
-      for (const event of events) {
-        const hlc = { time: Date.parse(event.timestamp), counter: event.counter }
-        if (repair && compare(hlc, repair.boundary) <= 0) {
-          if (event.aggregate_type !== 'task' || repair.existing.has(event.aggregate_id)) continue
+      async function applyPage(page: RemoteEvent[]) {
+        for (const event of page) {
+          const hlc = { time: Date.parse(event.timestamp), counter: event.counter }
+          if (repair && compare(hlc, repair.boundary) <= 0) {
+            if (event.aggregate_type !== 'task' || repair.existing.has(event.aggregate_id)) continue
+          }
+          clock.update(hlc)
+          await applyEvent(event, hlc)
         }
-        clock.update(hlc)
-        await applyEvent(event, hlc)
       }
+
+      if (staged) {
+        for (let i = 0; i < staged.count; i++) {
+          const page = await db.replayPages.get([staged.run, i])
+          if (!page) throw new Error('Missing sync page')
+          await applyPage(page.events)
+        }
+      }
+      await applyPage(events)
     })
     return true
   } catch (err) {

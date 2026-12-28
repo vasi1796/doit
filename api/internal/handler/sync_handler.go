@@ -40,7 +40,7 @@ type SyncCommander interface {
 
 // SyncEventLoader is the interface the sync handler needs from the event store.
 type SyncEventLoader interface {
-	LoadByUserSince(ctx context.Context, userID uuid.UUID, since time.Time, sinceCounter int) ([]eventstore.Event, error)
+	LoadUserPage(ctx context.Context, userID uuid.UUID, since time.Time, counter, limit int) ([]eventstore.Event, bool, error)
 }
 
 // SyncClock is the interface the sync handler needs from the HLC clock.
@@ -86,6 +86,7 @@ func NewSyncHandler(cmds SyncCommander, store SyncEventLoader, clock SyncClock, 
 }
 
 type syncRequest struct {
+	Limit      int             `json:"limit,omitempty"`
 	Operations []syncOperation `json:"operations"`
 	Cursor     *syncCursor     `json:"cursor"`
 }
@@ -105,6 +106,7 @@ type syncCursor struct {
 }
 
 type syncResponse struct {
+	More      bool               `json:"more,omitempty"`
 	Cursor    syncCursor         `json:"cursor"`
 	Events    []eventstore.Event `json:"events"`
 	FailedOps []int              `json:"failed_ops,omitempty"`
@@ -164,10 +166,11 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 		// advance past events the client did not receive.
 		resp.Cursor = *req.Cursor
 		since := time.UnixMilli(req.Cursor.HLCTime)
-		events, err := h.store.LoadByUserSince(r.Context(), userID, since, req.Cursor.HLCCounter)
+		events, more, err := h.store.LoadUserPage(r.Context(), userID, since, req.Cursor.HLCCounter, min(req.Limit, 1000))
 		if err != nil {
 			h.logger.Error().Err(err).Msg("sync: failed to load events for pull")
 		} else if len(events) > 0 {
+			resp.More = more
 			resp.Events = events
 			last := events[len(events)-1]
 			stamp, counter := eventstore.SyncPosition(last.Timestamp, last.Counter)
