@@ -38,19 +38,24 @@ export function useTasks(filter: TaskFilter = {}) {
 
     const results = await collection.sortBy('position')
 
-    // Attach embedded subtasks and labels for compatibility with existing components
-    return Promise.all(
-      results.map(async (task) => {
-        const [subtasks, taskLabelLinks] = await Promise.all([
-          db.subtasks.where('taskId').equals(task.id).sortBy('position'),
-          db.taskLabels.where('taskId').equals(task.id).toArray(),
-        ])
-        const labels = taskLabelLinks.length > 0
-          ? await db.labels.where('id').anyOf(taskLabelLinks.map((tl) => tl.labelId)).toArray()
-          : []
-        return { ...task, subtasks, labels } as Task
-      })
-    )
+    if (!results.length) return []
+
+    const ids = results.map(t => t.id)
+    const [subtasks, links] = await Promise.all([
+      db.subtasks.where('taskId').anyOf(ids).sortBy('position'),
+      db.taskLabels.where('taskId').anyOf(ids).toArray(),
+    ])
+    const labelIds = [...new Set(links.map(link => link.labelId))]
+    const labels = labelIds.length ? await db.labels.bulkGet(labelIds) : []
+    const byId = new Map(labelIds.map((id, i) => [id, labels[i]]))
+    const children = groupByTask(subtasks)
+    const assignments = groupByTask(links)
+
+    return results.map((task): Task => ({
+      ...task,
+      subtasks: children.get(task.id) ?? [],
+      labels: (assignments.get(task.id) ?? []).flatMap(link => byId.get(link.labelId) ?? []),
+    }))
   }
 
   // Dexie subscribes after the first read resolves. Keep the joins in the
@@ -65,4 +70,14 @@ export function useTasks(filter: TaskFilter = {}) {
     tasks: tasks ?? [],
     loading: tasks === undefined,
   }
+}
+
+function groupByTask<T extends { taskId: string }>(rows: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const group = groups.get(row.taskId)
+    if (group) group.push(row)
+    else groups.set(row.taskId, [row])
+  }
+  return groups
 }

@@ -113,8 +113,8 @@ type mockSyncEventLoader struct {
 	err    error
 }
 
-func (m *mockSyncEventLoader) LoadByUserSince(_ context.Context, _ uuid.UUID, _ time.Time, _ int) ([]eventstore.Event, error) {
-	return m.events, m.err
+func (m *mockSyncEventLoader) LoadUserPage(_ context.Context, _ uuid.UUID, _ time.Time, _, _ int) ([]eventstore.Event, bool, error) {
+	return m.events, false, m.err
 }
 
 type mockSyncClock struct{}
