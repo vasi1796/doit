@@ -212,7 +212,7 @@ function SearchResult({ task, isActive, onSelect }: { task: Task; isActive: bool
                 className="text-[10px] px-1.5 py-0.5 rounded-full font-medium"
                 style={{
                   backgroundColor: (label.colour || COLORS.gray) + '1F',
-                  color: label.colour || COLORS.gray,
+                  color: 'var(--color-text-primary)',
                 }}
               >
                 {label.name}

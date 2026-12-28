@@ -49,7 +49,7 @@ export function ListSelect({ value, lists, onChange }: ListSelectProps) {
         ref={triggerRef}
         type="button"
         onClick={toggle}
-        className="flex items-center gap-2 min-h-[40px] px-3 rounded-[10px] hover:bg-bg-secondary transition-colors text-sm text-text-primary"
+        className="flex items-center gap-2 min-h-11 px-3 rounded-[10px] hover:bg-bg-secondary transition-colors text-sm text-text-primary"
       >
         <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: displayColor }} />
         <span>{displayName}</span>

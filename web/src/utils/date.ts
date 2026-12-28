@@ -12,10 +12,9 @@ export function todayStr(): string {
 
 /** Calculate day difference from today (negative = past) */
 function dayDiff(dateStr: string): number {
-  const date = new Date(dateStr + 'T00:00:00')
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  return Math.floor((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+  // Compare civil dates using equally spaced UTC midnights. A local day
+  // can be 23 or 25 hours when the clocks change.
+  return (Date.parse(dateStr) - Date.parse(todayStr())) / 86_400_000
 }
 
 /** Format a date string for display in pickers (Today, Tomorrow, weekday, or short date) */
@@ -74,9 +73,9 @@ export function daysUntilTTL(fromTimestamp: string | undefined, ttlDays: number)
 
 /** Returns YYYY-MM-DD strings for the next N days starting from tomorrow
  *  (excludes today). Used by the Upcoming page. */
-export function nextNDays(n: number): string[] {
+export function nextNDays(n: number, from = todayStr()): string[] {
   const days: string[] = []
-  const base = new Date()
+  const base = new Date(from + 'T12:00:00')
   for (let i = 1; i <= n; i++) {
     const d = new Date(base)
     d.setDate(d.getDate() + i)
@@ -107,8 +106,8 @@ export type CompletedTimeGroup = 'today' | 'yesterday' | 'week' | 'earlier'
  *  caller doesn't need a second pass over the list. */
 export function groupByCompletion<T extends { completed_at?: string }>(
   items: readonly T[],
+  now = new Date(),
 ): { grouped: Record<CompletedTimeGroup, T[]>; monthCount: number } {
-  const now = new Date()
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)

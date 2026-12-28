@@ -13,7 +13,7 @@ interface TimePickerProps {
 }
 
 export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
-  const { open, pos, triggerRef, toggle, close } = usePopover({ contentWidth: 220 })
+  const { open, pos, triggerRef, toggle, close } = usePopover({ contentWidth: 320, contentHeight: 430 })
 
   const parsed = value ? value.split(':').map(Number) : [9, 0]
   const [selHour, setSelHour] = useState(parsed[0] > 12 ? parsed[0] - 12 : parsed[0] || 12)
@@ -55,7 +55,7 @@ export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
       />
 
       {open && (
-        <Popover pos={pos} label="Choose time" onClose={close} className="p-3 w-[210px]">
+        <Popover pos={pos} label="Choose time" onClose={close} className="p-3 w-[312px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto">
             <div className="flex gap-2 mb-3">
               <div className="flex-1">
                 <p className="text-[10px] text-text-tertiary font-semibold uppercase tracking-wider mb-1">Hour</p>
@@ -65,8 +65,8 @@ export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
                       key={h}
                       type="button"
                       onClick={() => { setSelHour(h); applyTime(h, selMin, selAmPm) }}
-                      className={`py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
-                        selHour === h ? 'bg-accent text-white' : 'hover:bg-bg-secondary text-text-primary'
+                      className={`min-h-11 py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
+                        selHour === h ? 'bg-accent text-bg' : 'hover:bg-bg-secondary text-text-primary'
                       }`}
                     >
                       {h}
@@ -84,8 +84,8 @@ export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
                     key={m}
                     type="button"
                     onClick={() => { setSelMin(m); applyTime(selHour, m, selAmPm) }}
-                    className={`py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
-                      selMin === m ? 'bg-accent text-white' : 'hover:bg-bg-secondary text-text-primary'
+                    className={`min-h-11 py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
+                      selMin === m ? 'bg-accent text-bg' : 'hover:bg-bg-secondary text-text-primary'
                     }`}
                   >
                     {m.toString().padStart(2, '0')}
@@ -100,8 +100,8 @@ export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
                   key={p}
                   type="button"
                   onClick={() => { setSelAmPm(p); applyTime(selHour, selMin, p) }}
-                  className={`flex-1 py-2 rounded-[8px] text-[13px] font-semibold transition-colors ${
-                    selAmPm === p ? 'bg-accent text-white' : 'hover:bg-bg-secondary text-text-primary'
+                  className={`flex-1 min-h-11 py-2 rounded-[8px] text-[13px] font-semibold transition-colors ${
+                    selAmPm === p ? 'bg-accent text-bg' : 'hover:bg-bg-secondary text-text-primary'
                   }`}
                 >
                   {p}
@@ -112,7 +112,7 @@ export function TimePicker({ value, onChange, onClear }: TimePickerProps) {
             <button
               type="button"
               onClick={() => close()}
-              className="w-full mt-2 py-2 text-[13px] font-semibold text-accent hover:bg-accent-light rounded-[8px] transition-colors"
+              className="w-full mt-2 min-h-11 py-2 text-[13px] font-semibold text-accent hover:bg-accent-light rounded-[8px] transition-colors"
             >
               Done
             </button>

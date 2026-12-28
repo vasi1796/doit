@@ -101,7 +101,7 @@ export function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full min-h-[50px] px-4 bg-accent text-white rounded-[14px] font-semibold text-[15px] hover:bg-accent-hover transition-all active:scale-[0.98] disabled:opacity-70"
+                className="w-full min-h-[50px] px-4 bg-accent text-bg rounded-[14px] font-semibold text-[15px] hover:bg-accent-hover transition-all active:scale-[0.98] disabled:opacity-70"
               >
                 {loading ? 'Signing in…' : 'Dev Login'}
               </button>

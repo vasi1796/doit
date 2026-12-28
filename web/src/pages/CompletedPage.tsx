@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useMemo } from 'react'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../components/layout/AppLayout'
@@ -13,9 +14,9 @@ const SECTIONS: { key: CompletedTimeGroup; label: string }[] = [
 
 export function CompletedPage() {
   const { tasks, loading } = useTasks({ completed: true })
-  const { selectTask } = useLayoutContext()
+  const { selectTask, today } = useLayoutContext()
 
-  const { grouped, monthCount } = useMemo(() => groupByCompletion(tasks), [tasks])
+  const { grouped, monthCount } = useMemo(() => groupByCompletion(tasks, new Date(today + 'T12:00:00')), [tasks, today])
 
   return (
     <div>
@@ -35,7 +36,7 @@ export function CompletedPage() {
           </div>
         </div>
       )}
-      {loading && <div className="px-4 py-8 text-center text-text-tertiary text-sm">Loading…</div>}
+      {loading && <TaskLoadingIndicator />}
       {!loading && tasks.length === 0 && (
         <div className="px-4 py-16 text-center text-text-tertiary text-sm">No completed tasks yet</div>
       )}

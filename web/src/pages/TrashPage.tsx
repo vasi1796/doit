@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import * as operations from '../db/operations'
 import { useTasks } from '../hooks/useTasks'
 import { useToast } from '../components/common/Toast'
@@ -70,11 +71,7 @@ export function TrashPage() {
         </div>
       )}
       {loading ? (
-        <div className="space-y-1 px-6 py-2">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-[44px] bg-bg-secondary rounded-[10px] animate-pulse" />
-          ))}
-        </div>
+        <TaskLoadingIndicator />
       ) : tasks.length === 0 ? (
         <EmptyState message="Trash is empty" hint="Deleted tasks will appear here" />
       ) : (
