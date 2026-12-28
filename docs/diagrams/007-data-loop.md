@@ -1,40 +1,58 @@
-# Data Loop — How Server Changes Reach the Client
+# Startup and catch-up
 
-How events produced on the server (by workers or other devices) flow back to the client's IndexedDB.
+The server exposes two data sources. A fresh installation can display
+projected rows quickly. The event log then supplies changes, including
+those the projection worker has yet to process.
 
 ```mermaid
-sequenceDiagram
-    participant PW as Projection Worker
-    participant RM as Read Models (Postgres)
-    participant ES as Events Table (Postgres)
-    participant Sync as POST /api/v1/sync
-    participant SE as Sync Engine (client)
-    participant IDB as IndexedDB
-    participant UI as React (useLiveQuery)
-
-    Note over PW,ES: Server-side: worker processes event
-    PW->>RM: Upsert read model row
-    Note over ES: Event already stored<br/>(from command handler)
-
-    Note over SE,IDB: Client-side: periodic sync pull
-    SE->>Sync: {operations: [], cursor: lastHLC}
-    Sync->>ES: LoadByUserSince(userID, cursor)
-    ES-->>Sync: new events since cursor
-    Sync-->>SE: {events: [...], cursor: newHLC}
-
-    SE->>SE: mergeRemoteEvents(events)
-    loop For each event
-        SE->>IDB: LWW merge (compare HLC timestamps)
-    end
-
-    IDB-->>UI: useLiveQuery fires → re-render
+flowchart TD
+    Start["Open DoIt"] --> Owner["Check the local account binding"]
+    Owner -->|Different account| Wipe["Clear the previous database"]
+    Owner -->|Account unconfirmed by server| Pause["Pause sync"]
+    Owner -->|Owner confirmed or offline| Cursor{"Stored cursor?"}
+    Wipe --> Seed
+    Cursor -->|No| Seed["Request tasks, lists and labels"]
+    Cursor -->|Yes| Pull
+    Seed -->|Read failed| Snapshots["Try aggregate snapshots"]
+    Seed -->|Success| Store["Store seed and provisional cursor"]
+    Snapshots -->|Success| Store
+    Snapshots -->|Unavailable| Pull
+    Store --> Pull["Pull from the event log"]
+    Pull --> Merge["Commit the full pull before advancing the cursor"]
+    Merge --> Wait["Wait for a change, ping, poll or foreground event"]
+    Wait --> Pull
 ```
 
-## Two paths to the client
+[Startup](../../web/src/hooks/useAppStartup.ts) can show a cached view
+while it reconnects. A fresh database shows the animated launch screen
+during the initial read. A 401 returns to sign-in. Other failed account
+responses pause sync. Offline access can continue when the network is
+unreachable. See the
+[account check](../../web/src/db/ensure-owner.ts) for the distinction.
 
-| Path | When | Source | Used for |
-|------|------|--------|----------|
-| **Initial sync** | First app load (no cursor) | `GET /api/v1/tasks` (3 filtered calls) + `/lists` + `/labels` → read models (fallback: `GET /api/v1/snapshots`) | Bootstrapping IndexedDB with full state. The cursor is seeded from the newest server row timestamp (minus 1ms), never from the device clock |
-| **Incremental sync** | Every 30s + on foreground | `POST /api/v1/sync` → events table | Pulling new events from other devices / workers |
+## Which cursor is used?
 
-**Key insight:** After the initial load, the client never reads from the Postgres read models again. It stays in sync through the **events table** — the same immutable log that is the source of truth for everything. The read models exist for the REST API and initial sync only.
+- [Initial sync](../../web/src/db/initial-sync.ts) fetches active, completed
+  and deleted tasks plus lists and labels. If a read fails, it tries
+  `GET /api/v1/snapshots`. The newest returned update time minus one
+  millisecond gives a provisional boundary, clamped at zero.
+- With no confirmed event cursor, the first pull starts at zero. For a
+  positive provisional or legacy boundary, the client replays older events
+  only for tasks missing at the start of the merge. This recovers skipped
+  occurrences without replaying old edits onto existing tasks.
+- After a successful non-empty merge the client persists the server's
+  event position. Subsequent pulls use that cursor. An empty response
+  leaves the previous cursor in place.
+
+## Why the completing device sees the next occurrence
+
+The [recurring worker](../../api/internal/recurring/recurring.go) creates
+a separate task after the completion commits. The [relay](../../api/internal/handler/ws_relay.go)
+pings all connected sessions for the user, including the device that
+completed the task. A ping during an active sync schedules another pass.
+Polling covers a missed ping. The WebSocket carries only `{"type":"sync"}`,
+as described in [ADR-012](../adr/012-realtime-relay-thin-sync-pings.md).
+
+The [WebKit tests](../../web/e2e/sync.spec.ts) cover rapid completions,
+recovery of missed tasks, multi-page replay and retry after a bad page.
+See [offline sync](003-offline-sync.md) for queue and merge behaviour.

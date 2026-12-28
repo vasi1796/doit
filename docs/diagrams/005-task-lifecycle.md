@@ -1,136 +1,62 @@
-# Task Lifecycle — State Machine
+# Task lifecycle and conflicts
 
-Valid states and transitions for a task aggregate.
+Completion and deletion are independent flags in the
+[task aggregate](../../api/internal/domain/task_aggregate.go). Restoring
+a completed task returns it to Completed.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Active: TaskCreated
-
     Active --> Completed: TaskCompleted
-    Active --> Deleted: TaskDeleted
-
     Completed --> Active: TaskUncompleted
-    Completed --> Deleted: TaskDeleted
-
+    Active --> Deleted: TaskDeleted
+    Completed --> DeletedCompleted: TaskDeleted
     Deleted --> Active: TaskRestored
-
-    state Active {
-        [*] --> Ready
-        Ready --> Ready: TaskTitleUpdated
-        Ready --> Ready: TaskDescriptionUpdated
-        Ready --> Ready: TaskPriorityUpdated
-        Ready --> Ready: TaskDueDateUpdated
-        Ready --> Ready: TaskDueTimeUpdated
-        Ready --> Ready: TaskRecurrenceUpdated
-        Ready --> Ready: TaskMoved (list + position)
-        Ready --> Ready: TaskReordered (position only)
-        Ready --> Ready: LabelAdded / LabelRemoved
-        Ready --> Ready: SubtaskCreated / Updated / Completed
-    }
-
+    DeletedCompleted --> Completed: TaskRestored
     note right of Completed
-        If task has recurrence_rule + due_date,
-        the recurring worker creates a new
-        task with the next due date.
-    end note
-
-    note right of Deleted
-        Soft delete — task stays in event store.
-        Can be restored at any time.
+        With a due date and repeat rule,
+        the worker creates a separate task
+        for the next occurrence.
     end note
 ```
 
-## Conflict Resolution Policies
+## When two devices disagree
 
-```mermaid
-flowchart LR
-    subgraph Concurrent["Concurrent Operations"]
-        A["Device A: Edit task"]
-        B["Device B: Delete task"]
-    end
+**Deletion.** [ADR-002](../adr/002-crdt-strategy.md) describes automatic
+restoration on a concurrent edit or completion. The current aggregate
+requires an explicit restore. If a deletion has committed by the time
+the server loads the task, a new edit or completion is rejected. REST
+returns 409 and sync reports the operation in `failed_ops`. The
+[aggregate tests](../../api/internal/domain/task_aggregate_test.go)
+cover edits and completion after deletion.
 
-    A --> R{Resolve}
-    B --> R
-
-    R -->|"Edit resurrects delete"| W1["Task restored with edit applied"]
-
-    subgraph LWW["Scalar Field Conflicts"]
-        C["Device A: title='Buy milk'<br/>HLC: t=100, c=1"]
-        D["Device B: title='Buy eggs'<br/>HLC: t=100, c=2"]
-    end
-
-    C --> R2{Compare HLC}
-    D --> R2
-    R2 -->|"Higher counter wins"| W2["title = 'Buy eggs'"]
-
-    subgraph Labels["Label Conflicts"]
-        E["Device A: Add 'Urgent'"]
-        F["Device B: Remove 'Urgent'"]
-    end
-
-    E --> R3{Apply in HLC order}
-    F --> R3
-    R3 -->|"Last operation wins"| W3["'Urgent' label absent"]
-```
-
-**Policies:**
-- **Edit vs Delete** → edit wins (task restored)
-- **Complete vs Delete** → complete wins (task restored as completed)
-- **Concurrent scalar edits** → Last-Writer-Wins by per-field HLC timestamp
-- **Concurrent label add/remove** → plain membership rows applied in HLC order (see ADR-002 addendum)
-- **Concurrent list moves** → LWW by HLC timestamp
-
----
-
-## Per-Field HLC Merge
-
-How concurrent edits to **different fields** on different devices are both preserved.
+**Scalar fields.** The client compares hybrid logical clocks (HLCs)
+per field, first by time and then by counter. The remote event wins a
+tie. For older records without a field clock, the comparison falls back
+to the task clock or its update time. The Markdown description is one
+field ([ADR-006](../adr/006-lww-for-markdown.md)).
 
 ```mermaid
 sequenceDiagram
     participant A as Device A
-    participant IDB_A as IndexedDB A
-    participant Server
-    participant IDB_B as IndexedDB B
+    participant Server as Event log
     participant B as Device B
-
-    Note over A,B: Task "Buy groceries" — priority=0, title="Buy groceries"
-
-    A->>IDB_A: Update title → "Buy milk"<br/>field_hlcs.title = {t:100, c:1}
-    B->>IDB_B: Update priority → 3 (High)<br/>field_hlcs.priority = {t:101, c:1}
-
-    A->>Server: Sync: TaskTitleUpdated (HLC 100:1)
-    B->>Server: Sync: TaskPriorityUpdated (HLC 101:1)
-
-    Server-->>A: Pull: TaskPriorityUpdated (HLC 101:1)
-    Server-->>B: Pull: TaskTitleUpdated (HLC 100:1)
-
-    Note over IDB_A: mergeTaskField("priority", HLC 101:1)<br/>field_hlcs.priority is empty → remote wins<br/>✅ priority = 3
-
-    Note over IDB_B: mergeTaskField("title", HLC 100:1)<br/>field_hlcs.title is empty → remote wins<br/>✅ title = "Buy milk"
-
-    Note over A,B: Both devices: title="Buy milk", priority=3<br/>No data lost!
+    Note over A,B: Both start with title Groceries and priority 0
+    A->>Server: UpdateTask with title Buy milk
+    B->>Server: UpdateTask with priority 3
+    Server-->>A: Pull includes TaskPriorityUpdated
+    Server-->>B: Pull includes TaskTitleUpdated
+    Note over A,B: Both show Buy milk with priority 3
 ```
 
-```mermaid
-flowchart TD
-    Event["Remote event:<br/>TaskTitleUpdated<br/>HLC = {t:100, c:2}"]
-    Event --> Load["Load task from IndexedDB"]
-    Load --> CheckField{"field_hlcs.title<br/>exists?"}
+**Lists and labels.** A [move](001-write-path-online.md) supplies both
+list and position. A reorder changes position alone. The client applies
+label additions and removals as ordered membership changes, as recorded
+in the ADR-002 addendum. See the
+[merge implementation](../../web/src/db/merge-events.ts).
 
-    CheckField -->|Yes| Compare{"Compare HLCs:<br/>remote vs local field"}
-    CheckField -->|No| FallbackCompare{"Compare HLCs:<br/>remote vs task-level<br/>(backward compat)"}
-
-    Compare -->|Remote wins| Apply["Update title +<br/>field_hlcs.title"]
-    Compare -->|Local wins| Skip["Skip — local is newer"]
-
-    FallbackCompare -->|Remote wins| Apply
-    FallbackCompare -->|Local wins| Skip
-```
-
-**Key points:**
-- Each field has its own HLC timestamp in `field_hlcs` map
-- Concurrent edits to **different** fields are both preserved (no conflict)
-- Concurrent edits to the **same** field → LWW (higher HLC wins, other is lost)
-- Backward compatible: tasks without `field_hlcs` fall back to task-level HLC
-- `TaskCreated` initializes all field HLCs to the creation event's HLC
+**Recurring tasks.** The [worker](../../api/internal/recurring/recurring.go)
+derives the next task ID from the completion event ID. Redelivery of
+that event resolves to the same task. It copies references that are
+still active for the user and drops deleted ones. The new task reaches
+the [completing device](007-data-loop.md) through the regular sync path.

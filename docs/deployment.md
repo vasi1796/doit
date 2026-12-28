@@ -46,6 +46,9 @@ Edit `.env` with your values. At minimum, set:
 - `DOMAIN=yourdomain.com`
 - `POSTGRES_PASSWORD` (strong password)
 - `RABBITMQ_PASSWORD` (strong password)
+- `RABBITMQ_URL` with the same RabbitMQ credentials and the host `rabbitmq:5672`.
+  The API reads this URL directly. The workers build theirs from
+  `RABBITMQ_USER` and `RABBITMQ_PASSWORD`. Use URL-safe credentials.
 - `JWT_SECRET` (see next section)
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URL`
 - `ALLOWED_EMAILS` (your Google email)

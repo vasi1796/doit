@@ -1,16 +1,70 @@
 import { test, expect } from '@playwright/test'
-import { mockApi, mockApiEmpty } from './helpers/mock-api'
+import { mockApi } from './helpers/mock-api'
 import { rejectNextOperation } from './helpers/queue'
 
 test.use({ timezoneId: 'UTC' })
 
-test.beforeEach(async ({ page }) => {
-  await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
+test.describe('Global Quick Add', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' })
+
+  const title = 'Book tickets'
+  for (const { path, heading, expected } of [
+    {
+      path: '/lists/list-1', heading: 'Project Alpha',
+      expected: [{ type: 'CreateTask', data: { title, list_id: 'list-1' } }],
+    },
+    {
+      path: '/labels/label-2', heading: 'Personal',
+      expected: [
+        { type: 'CreateTask', data: { title } },
+        { type: 'AddLabel', data: { label_id: 'label-2' } },
+      ],
+    },
+    {
+      path: '/today', heading: 'Today',
+      expected: [{ type: 'CreateTask', data: { title, due_date: '2026-03-11' } }],
+    },
+  ]) {
+    test(`a retry after reload keeps the ${heading} defaults and operation IDs`, async ({ page, isMobile }) => {
+      // It is already 11 March in Tokyo.
+      await page.clock.setFixedTime(new Date('2026-03-10T23:30:00Z'))
+      await mockApi(page)
+      const uploads: unknown[] = []
+      await page.route('**/api/v1/sync', route => {
+        const { operations } = route.request().postDataJSON()
+        if (!operations.length) return route.fallback()
+        uploads.push(operations)
+        if (uploads.length === 1) return route.fulfill({ status: 503 })
+        return route.fallback()
+      })
+
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible()
+      if (isMobile) await page.getByRole('button', { name: 'New task', exact: true }).tap()
+      else await page.keyboard.press('/')
+      const dialog = page.getByRole('dialog', { name: 'New task' })
+      const input = dialog.getByRole('textbox', { name: 'Task name' })
+      await expect(input).toBeFocused()
+      await input.fill(title)
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/api/v1/sync') && response.status() === 503),
+        input.press('Enter'),
+      ])
+      await expect(dialog).toHaveCount(0)
+      const row = page.getByTestId('task-row').filter({ hasText: title })
+      await expect(row).toBeVisible()
+      expect(uploads[0]).toMatchObject(expected.map(op => ({ ...op, operation_id: expect.stringMatching(/\S/) })))
+
+      await page.reload()
+      await expect(row).toBeVisible()
+      await expect.poll(() => uploads).toHaveLength(2)
+      expect(uploads[1]).toEqual(uploads[0])
+    })
+  }
 })
 
 test('Quick Add keeps the whole draft when the last label cannot be queued', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   await page.route('**/api/v1/labels', route => route.fulfill({ json: [
     { id: 'travel', name: 'Travel', colour: '#000000', position: 'a' },
   ] }))
@@ -44,8 +98,7 @@ test('Quick Add keeps the whole draft when the last label cannot be queued', asy
 })
 
 test('inline Quick Add focuses after expanding and respects composition and Escape', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   await page.goto('/inbox')
   const open = page.getByRole('button', { name: 'New task...', exact: true })
   await open.press('Enter')
@@ -64,7 +117,6 @@ test('inline Quick Add focuses after expanding and respects composition and Esca
 
 test('keyboard editing returns focus to the title after cancelling or saving', async ({ page }) => {
   await mockApi(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
   await page.goto('/inbox')
   const row = page.getByTestId('task-row').first()
   await row.getByRole('button', { name: /Review pull request/ }).press('Enter')
@@ -87,7 +139,6 @@ test('keyboard editing returns focus to the title after cancelling or saving', a
 
 test('deleting from detail reports a failed Undo and keeps the deletion', async ({ page }) => {
   await mockApi(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
   const errors: Error[] = []
   page.on('pageerror', error => errors.push(error))
   await page.goto('/inbox')
@@ -106,7 +157,6 @@ test('deleting from detail reports a failed Undo and keeps the deletion', async 
 
 test('swiping a row completes or deletes without opening detail and Undo restores it', async ({ page }) => {
   await mockApi(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
   const ops: string[] = []
   await page.route('**/api/v1/sync', route => {
     for (const op of route.request().postDataJSON().operations) ops.push(op.type)

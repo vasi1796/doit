@@ -80,8 +80,6 @@ test.describe('Sidebar list/label context menu', () => {
 
 test('cancelling list deletion and then deleting a label keeps the list intact', async ({ page, isMobile }) => {
   await mockApi(page)
-  await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
-  await page.routeWebSocket('**/api/v1/ws', () => {})
   await page.goto('/today')
   const more = page.getByRole('button', { name: 'More' })
   if (isMobile) await more.click()

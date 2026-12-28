@@ -6,8 +6,9 @@ including when one goes offline and catches up later.
 
 The Go API uses Chi, pgx and PostgreSQL. RabbitMQ connects it to the workers.
 The React PWA uses Vite, Dexie and CodeMirror. Caddy serves the built frontend
-and proxies the API. See the [design document](docs/design-document.md) for
-the original scope and [Compose](docker-compose.yml) for the running services.
+and proxies the API. See the [system overview](docs/diagrams/006-system-overview.md)
+and [Compose](docker-compose.yml) for the running services. The
+[design document](docs/design-document.md) records the original scope.
 
 ## Working on a change
 
@@ -44,7 +45,8 @@ the original scope and [Compose](docker-compose.yml) for the running services.
    read models asynchronously. The recurring worker creates the next task
    with a deterministic ID. The relay sends a sync ping to the event's user.
    Delivery can repeat, so workers and projections must be idempotent.
-5. The client [merges incoming events](web/src/db/merge-events.ts) in order.
+5. The client [decodes sync pages](web/src/db/sync-events.ts) and
+   [merges incoming events](web/src/db/merge-events.ts) in order.
    Stage paged pulls and apply them atomically so the UI sees the final
    state. Advance the cursor only after a successful merge. Preserve recovery
    for existing databases, including older cursors and redelivered events.
@@ -98,15 +100,16 @@ the original scope and [Compose](docker-compose.yml) for the running services.
 
 ## Local development and verification
 
-Use Go versions from [api/go.mod](api/go.mod) and [deploy/go.mod](deploy/go.mod),
-Node and npm as in [CI](.github/workflows/ci.yml), and Docker Compose.
-Configure a local environment using [.env.example](.env.example). Keep local
-settings out of Git. For the full stack run `docker compose up -d --build`
-in a development checkout. The API applies migrations on startup.
+Start with the [local setup](README.md#quick-start-for-local-development).
+Use Go versions from [api/go.mod](api/go.mod) and [deploy/go.mod](deploy/go.mod)
+and Node and npm as in [CI](.github/workflows/ci.yml). Keep local settings
+out of Git. The API applies migrations on startup.
 
 For local development outside the full stack, start the dependencies with
-`docker compose up -d postgres rabbitmq`. Configure `DATABASE_URL` and
-`RABBITMQ_URL` for those services in each Go terminal. For local HTTP
+`docker compose up -d --wait postgres rabbitmq`. Export `DATABASE_URL` and
+`RABBITMQ_URL` with the host addresses (`localhost:5432` and `localhost:5672`)
+in each Go terminal. Keep the Compose service names in `.env`. Export
+`JWT_SECRET` and `ALLOWED_EMAILS` in the API terminal. For local HTTP
 testing only, `DEV_MODE=true SECURE_COOKIES=false make run` starts the API
 with development login. Start the projection and recurring workers in
 separate terminals with `go run ./cmd/worker` and
@@ -117,10 +120,11 @@ Run affected checks and the existing suites for the changed area.
 
 | Area | Commands from the repository root |
 | --- | --- |
+| Go formatting in both modules | `make fmt-check` to check, `make fmt` to format |
 | API | `make vet`, `make test`, `make build` |
 | Frontend | `make web-lint`, `make web-test`, `make web-build` |
 | Generated web types | `cd web && npm run check:types` |
-| WebKit | `cd web && npm run test:e2e` |
+| WebKit on Linux, including visual comparisons | `cd web && npm run test:e2e` |
 | Deployment module | `cd deploy && go vet ./... && go test ./... -race -count=1` |
 | Compose and Caddy | `./scripts/test-deploy-isolation.sh`, `./scripts/test-caddy-healthcheck.sh` |
 
@@ -142,9 +146,16 @@ and running the packages serially as in CI.
 ```
 
 For UI changes, check desktop and mobile WebKit. Install the browser with
-`npx playwright install webkit` in `web/` if needed. Wait for observable
-state in Playwright. Keep retries disabled and review changes to the Linux
-visual baselines. Report which checks ran and any remaining gaps.
+`npx playwright install webkit` in `web/` if needed. Run `npm run test:functional`,
+`npm run test:a11y` and `npm run test:visual` there to reproduce individual
+CI steps. Wait for observable state and keep retries disabled. Review any
+changes to the Linux visual baselines.
+
+The [Playwright suites](web/playwright.config.ts) block service workers to
+intercept API requests. For changes to caching or offline launch, also use
+a production build served by Caddy. Test the first offline reopen separately
+from a warm cache. For sync changes, reconnect a device with queued edits,
+check both devices and reload. Report which checks ran and any gaps.
 
 ## Deployment
 
