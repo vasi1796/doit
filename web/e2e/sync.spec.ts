@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { mockApiEmpty } from './helpers/mock-api'
+import { mockApi, mockApiEmpty } from './helpers/mock-api'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -182,6 +182,82 @@ test('the launch mark animates only during a cold start and respects reduced mot
   await page.reload()
   await expect(page.getByText('Your inbox is clear')).toBeVisible()
   await expect(mark).toHaveCount(0)
+})
+
+test('a title draft survives remote priority and description changes and saves once', async ({ page }) => {
+  await mockApiEmpty(page)
+  let ping!: () => void
+  await page.routeWebSocket('**/api/v1/ws', ws => {
+    ping = () => ws.send(JSON.stringify({ type: 'sync' }))
+  })
+  const events = [
+    { event_type: 'TaskCreated', data: { title: 'Original', position: 'a', priority: 0 } },
+    { event_type: 'TaskTitleUpdated', data: { title: 'Renamed elsewhere' } },
+    { event_type: 'TaskPriorityUpdated', data: { priority: 3 } },
+    { event_type: 'TaskDescriptionUpdated', data: { description: 'Remote notes' } },
+  ].map((event, i) => ({
+    ...event, id: String(i), aggregate_type: 'task', aggregate_id: 'draft', user_id: 'e2e-user',
+    timestamp: new Date((i + 1) * 1000).toISOString(), counter: 0, version: i + 1,
+  }))
+  const sent: unknown[] = []
+  let available = 1
+  await page.route('**/api/v1/sync', route => {
+    const { cursor, operations } = route.request().postDataJSON()
+    for (const op of operations) sent.push([op.type, op.aggregate_id, op.data])
+    return route.fulfill({ json: {
+      events: events.slice(cursor.hlc_time / 1000, available),
+      cursor: { hlc_time: available * 1000, hlc_counter: 0 },
+    } })
+  })
+  await page.goto('/inbox')
+  const row = page.getByTestId('task-row')
+  await row.click()
+  const detail = page.getByLabel('Task detail', { exact: true })
+  await detail.getByRole('heading', { name: 'Original' }).click()
+  const title = detail.getByRole('textbox', { name: 'Task title' })
+  await expect(title).toBeFocused()
+  // Leaving an untouched editor must not revert another device's rename.
+  available = 2
+  ping()
+  await expect(row).toContainText('Renamed elsewhere')
+  await title.press('Tab')
+  await detail.getByRole('heading', { name: 'Renamed elsewhere' }).click()
+  await title.fill('My draft')
+  available = 3
+  ping()
+  await expect(detail.getByRole('button', { name: 'Priority: High' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(title).toHaveValue('My draft')
+  available = 4
+  ping()
+  await expect(detail.getByRole('textbox', { name: 'Notes' })).toContainText('Remote notes')
+  await expect(title).toBeFocused()
+  await expect(title).toHaveValue('My draft')
+  await title.press('Enter')
+  await expect(row).toContainText('My draft')
+  await expect.poll(() => sent).toEqual([['UpdateTask', 'draft', { title: 'My draft' }]])
+})
+
+test('cancelling a title edit leaves the stored title and the next task intact', async ({ page, isMobile }) => {
+  await mockApi(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await page.goto('/inbox')
+  const rows = page.getByTestId('task-row')
+  await rows.first().click()
+  const detail = page.getByLabel('Task detail', { exact: true })
+  const heading = detail.getByRole('heading', { name: 'Review pull request' })
+  await heading.click()
+  const title = detail.getByRole('textbox', { name: 'Task title' })
+  await title.fill('Discard me')
+  await title.press('Escape')
+  await expect(heading).toBeVisible()
+  await expect(rows.first()).toContainText('Review pull request')
+  await heading.click()
+  await title.fill('Edited first task')
+  if (isMobile) await detail.getByRole('button', { name: 'Close', exact: true }).click()
+  await rows.nth(1).click()
+  await expect(rows.first()).toContainText('Edited first task')
+  await expect(detail.getByRole('heading', { name: 'Prepare quarterly review' })).toBeVisible()
+  await expect(title).toHaveCount(0)
 })
 
 test('closing notes immediately saves the draft and a failed enqueue rolls back completion', async ({ page }) => {
