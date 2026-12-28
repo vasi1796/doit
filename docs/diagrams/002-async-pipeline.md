@@ -1,104 +1,61 @@
-# Async Pipeline — Outbox → RabbitMQ → Workers → Read Models
-
-How events flow from the outbox through RabbitMQ to projection and recurring workers.
+# From the outbox to workers and devices
 
 ```mermaid
-flowchart LR
-    subgraph Postgres
-        OB[(outbox)]
-        ES[(events)]
-        RM[(read models<br/>tasks, lists,<br/>labels, subtasks)]
-    end
-
-    subgraph API Server
-        Poller[Outbox Poller<br/>200ms interval]
-        Relay[WS Relay]
-    end
-
-    subgraph RabbitMQ
-        EX{{doit.events<br/>topic exchange}}
-        QP[doit.projections<br/>binding: #]
-        QR[doit.recurring<br/>binding: TaskCompleted]
-        QB[broadcast queue<br/>server-named, exclusive<br/>binding: #]
-        DLQ[doit.dead-letter]
-    end
-
-    subgraph Workers
-        PW[Projection Worker]
-        RW[Recurring Worker]
-    end
-
-    OB -->|SELECT ... FOR UPDATE<br/>SKIP LOCKED| Poller
-    Poller -->|Publish with<br/>publisher confirms<br/>routing_key = EventType| EX
-    Poller -->|UPDATE published=true<br/>only after broker confirm| OB
-    EX --> QP
-    EX -->|TaskCompleted only| QR
-    EX --> QB
-    QP --> PW
-    QR --> RW
-    QB --> Relay
-    Relay -.->|"thin sync ping to the<br/>user's other devices"| Devices([Connected clients])
-    PW -->|ON CONFLICT<br/>DO UPDATE| RM
-    RW -->|single atomic CreateTask<br/>recurrence + labels,<br/>deterministic next-task ID| ES
-    RW -->|new outbox rows| OB
-    QP -.->|retries exhausted<br/>or unmarshal failure| DLQ
-    QR -.->|retries exhausted<br/>or unmarshal failure| DLQ
+flowchart TB
+    OB[(PostgreSQL outbox)] -->|Claim batch| Poller[API outbox poller]
+    Poller -->|Publish by event type| EX{{doit.events}}
+    EX -.->|Publisher confirm| Poller
+    Poller -.->|Mark published| OB
+    EX -->|All events| QP[doit.projections]
+    EX -->|TaskCompleted| QR[doit.recurring]
+    EX -->|All events| QB[Exclusive relay queue]
+    QP --> PW[Projection worker]
+    QR --> RW[Recurring worker]
+    QB --> Relay[WebSocket relay]
+    PW --> RM[(Read models and snapshots)]
+    RW --> ES[(Next task events and outbox rows)]
+    Relay -->|Sync ping| Devices[Connected devices]
+    QP -.->|Rejected| DLQ[doit.dead-letter]
+    QR -.->|Rejected| DLQ
 ```
 
-**Key points:**
-- Outbox poller uses `FOR UPDATE SKIP LOCKED` for safe concurrent polling
-- Publishing uses publisher confirms (`RABBITMQ_PUBLISH_TIMEOUT`) — rows are marked published only after the broker confirms receipt
-- Topic exchange routes by event type — projections get all events, recurring only gets `TaskCompleted`; a server-named exclusive queue feeds the WS relay (ADR-012)
-- Projection worker is idempotent — all handlers use `ON CONFLICT DO UPDATE` — and retries failures (`PROJECTION_RETRY_MAX` × `PROJECTION_RETRY_DELAY`); only exhausted retries dead-letter (unmarshal failures dead-letter immediately)
-- Recurring worker emits one atomic `CreateTask` event batch carrying the recurrence rule and labels, with a deterministic next-task ID derived from the completing event — safe under redelivery
-- Dead-lettered messages are kept for manual inspection
+The [poller](../../api/internal/outbox/poller.go) claims rows with
+`FOR UPDATE SKIP LOCKED`. Publisher confirms are bounded by
+`RABBITMQ_PUBLISH_TIMEOUT`. A failure before the database commit can
+lead to redelivery. See [ADR-003](../adr/003-rabbitmq-over-nats.md)
+and [ADR-004](../adr/004-transactional-outbox.md).
 
----
+- The [projection worker](../../api/cmd/worker/main.go) updates read
+  models and snapshots in the same transaction. It retries projection
+  failures using `PROJECTION_RETRY_MAX` and `PROJECTION_RETRY_DELAY`.
+  It dead-letters malformed messages and exhausted retries.
+- The [recurring worker](../../api/cmd/worker-recurring/main.go) handles
+  `TaskCompleted`. It creates the next task with a deterministic ID and
+  dead-letters decoding and processing failures directly.
+- The [relay](../../api/internal/handler/ws_relay.go) has a separate
+  exclusive queue. A ping triggers [a pull](007-data-loop.md), including
+  on the device that completed a task.
 
-## RabbitMQ Reconnection Flow
-
-What happens when the broker connection drops (e.g., RabbitMQ restart, network hiccup).
+## RabbitMQ reconnection
 
 ```mermaid
 sequenceDiagram
-    participant B as Broker
-    participant WG as watchConnection<br/>goroutine
-    participant RMQ as RabbitMQ
-    participant W as Worker
-
-    B->>WG: Start (on New())
-    WG->>RMQ: conn.NotifyClose(ch)
-    Note over WG: Blocks waiting for<br/>close notification
-
-    RMQ--xWG: Connection closed!
-    WG->>WG: Log warning
-
-    loop Reconnect with backoff (1s → 30s)
-        WG->>RMQ: amqp.Dial(url)
-        alt Connection failed
-            WG->>WG: Sleep (backoff × jitter)
-        else Connected
-            WG->>RMQ: conn.Channel()
-            WG->>B: Setup() — redeclare<br/>exchanges + queues
-            WG->>WG: Close reconnected channel<br/>(signal consumers)
-            WG->>WG: Create new reconnected<br/>channel for next cycle
-            WG->>RMQ: conn.NotifyClose(ch)
-            Note over WG: Resume watching
-        end
+    participant Worker
+    participant Client as Go broker client
+    participant MQ as RabbitMQ
+    Worker->>Client: Consume and keep the current Reconnected signal
+    MQ--xClient: Connection closes
+    loop Until connected or stopped
+        Client->>Client: Wait with exponential backoff and jitter
+        Client->>MQ: Connect and open a channel
+        Client->>MQ: Declare exchanges, queues and bindings
     end
-
-    Note over W: Delivery channel closes
-    W->>B: Reconnected() — wait for signal
-    B-->>W: Signal received
-    W->>B: Consume(queue)
-    B-->>W: New delivery channel
-    Note over W: Resume processing
+    Client->>Client: Install the ready channel and a new signal
+    Client-->>Worker: Close the previous signal
+    Worker->>Client: Subscribe again
 ```
 
-**Key points:**
-- `watchConnection()` goroutine runs for the broker's lifetime
-- Uses `NotifyClose` callback — no polling, instant detection
-- Exponential backoff: 1s base, 30s max, with 75-125% jitter
-- After reconnect, `Setup()` redeclares exchanges and queues (idempotent)
-- Workers detect reconnection via `Reconnected()` channel and re-subscribe
-- All access to conn/channel protected by `sync.RWMutex`
+The [broker client](../../api/internal/broker/broker.go) listens for
+`NotifyClose`. The base delay starts at one second and doubles up to
+30 seconds before applying 25% jitter. The worker waits for the signal
+if its delivery channel closes first.

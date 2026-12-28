@@ -1,87 +1,68 @@
-# Offline-First Sync — Client ↔ Server
+# Offline sync
 
-How writes happen locally first and sync to the server in the background.
+[Quick Add](../../web/src/components/tasks/QuickAdd.tsx) uses the same
+[local operations](../../web/src/db/operations.ts) online and offline.
+A draft can produce several operations. The task, repeat rule, label links
+and queue entries commit together in IndexedDB. If the last write fails,
+the whole transaction rolls back and the form keeps its draft.
 
 ```mermaid
 sequenceDiagram
-    participant UI as React Component
-    participant Ops as operations.ts
-    participant IDB as IndexedDB<br/>(Dexie.js)
-    participant SQ as syncQueue
-    participant SE as SyncEngine
-    participant API as POST /api/v1/sync
-    participant Merge as merge-events.ts
-
-    UI->>Ops: createTask(data)
-    Ops->>Ops: Generate UUID + HLC timestamp
-
-    par Optimistic Write
-        Ops->>IDB: db.tasks.put(task)
-        Note over IDB: useLiveQuery fires →<br/>UI re-renders instantly
-    and Queue Sync
-        Ops->>SQ: db.syncQueue.add(syncOp)
+    participant UI as React
+    participant DB as IndexedDB
+    participant Sync as SyncEngine
+    participant API as Go API
+    UI->>DB: Save edit and ordered operations in one transaction
+    DB-->>UI: Live query shows the local change
+    UI->>Sync: Schedule a sync
+    Sync->>DB: Read pending operations and cursor
+    Sync->>API: POST /api/v1/sync
+    API-->>Sync: Operation results and first page of events
+    Sync->>DB: Remove acknowledged operations
+    loop While more pages remain
+        Sync->>DB: Stage the decoded page in replayPages
+        Sync->>API: Request the next page with no operations
+        API-->>Sync: Events and next cursor
     end
-
-    Ops->>SE: nudge() (debounced 500ms)
-
-    Note over SE: Triggers: 30s polling / nudge /<br/>foreground / WS thin sync ping (ADR-012)
-
-    SE->>SQ: Read pending ops
-    SE->>API: POST {operations, cursor}
-    API->>API: For each op:<br/>Update HLC → dispatch command<br/>→ append events + outbox
-
-    API-->>SE: {cursor, events, failed_ops}
-
-    SE->>SQ: Delete synced ops
-    SE->>Merge: mergeRemoteEvents(events)
-
-    loop For each remote event
-        Merge->>Merge: Update client HLC
-        Merge->>IDB: LWW merge (compare HLC)<br/>→ update if remote wins
-    end
-
-    SE->>IDB: Persist sync cursor —<br/>only after ALL events applied
-
-    Note over IDB: useLiveQuery fires →<br/>UI shows merged state
+    Sync->>DB: Merge staged pages and final page in one transaction
+    DB-->>UI: Live queries see the final state
+    Sync->>DB: Save the event cursor after the merge
 ```
 
-**Key points:**
-- On boot, `ensureDbOwner()` binds the local DB to the signed-in account — a different account wipes and rehydrates; a 401 halts the engine
-- Writes are **instant** — IndexedDB updated before network call
-- A WebSocket carries thin `{"type":"sync"}` pings from the server relay; each ping just triggers this same pull — no event payloads travel over the socket
-- Sync engine retries with exponential backoff (30s → 60s → ... → 5min)
-- Server returns new events from other devices — merged via per-field LWW-Register
-- The cursor is persisted only after `mergeRemoteEvents` has applied every event, so a crash mid-merge re-pulls rather than skips
-- No rollback on sync failure — operations stay in queue and retry
-- Client HLC is updated from remote events to maintain causal ordering
+## Uploads and retries
 
----
+The [engine](../../web/src/db/sync-engine.ts) groups rapid changes for
+500 ms and batches uploads under the API's 1 MiB request limit. Only the
+last batch requests events. Each operation has a stable ID, including
+older queued edits assigned an ID before their first upload.
 
-## Sync Retry — Failed Operation Handling
+- The [server](../../api/internal/handler/sync_handler.go) handles each
+  operation separately. An acknowledged operation can cover several
+  [field changes](001-write-path-online.md). A lost response can be retried
+  with the same ID, even after the task has changed again.
+- `failed_ops` lists zero-based indices in that request. The client keeps
+  rejected edits and holds subsequent changes to the same aggregate behind
+  them. Other tasks can still sync.
+- A network failure leaves unacknowledged operations queued. Polling backs
+  off from 30 seconds to five minutes with jitter. A 401 stops sync and
+  returns to sign-in. The [owner check](../../web/src/db/ensure-owner.ts)
+  handles a different account before its sync begins.
+- After the initial rejection and five failed retries, the change remains
+  on the device for [manual retry](../../web/src/components/common/FailedChanges.tsx).
+  A single operation too large to send is flagged immediately. The user
+  can shorten a task title or notes before retrying. Signing out clears
+  local data, including unsent edits.
 
-What happens when individual operations fail server-side (e.g., version conflict, invalid aggregate).
+## Pulls and recovery
 
-```mermaid
-flowchart TD
-    Push["SyncEngine pushes N operations"] --> Server["Server processes each op"]
-    Server --> Resp["Response: {cursor, events, failed_ops: [1, 3]}"]
+The [decoder](../../web/src/db/sync-events.ts) checks acknowledgement
+indices before removing uploads. It then validates each page and its
+cursor. Unknown event types are logged and skipped for compatibility.
+Malformed known events, missing pages and non-advancing cursors stop
+the pull. Acknowledged uploads stay acknowledged.
 
-    Resp --> Partition{"Partition by<br/>failed_ops indices"}
-
-    Partition -->|"Ops 0, 2, 4..."| Success["Successful ops"]
-    Partition -->|"Ops 1, 3"| Failed["Failed ops"]
-
-    Success --> Delete["Delete from syncQueue"]
-
-    Failed --> CheckRetry{"retryCount < 5?"}
-    CheckRetry -->|Yes| Increment["retryCount++<br/>Keep in queue"]
-    Increment --> NextSync["Retried on next<br/>sync cycle (30s)"]
-    CheckRetry -->|No| Discard["Discard with console.error<br/>+ user-facing toast"]
-```
-
-**Key points:**
-- Server returns `failed_ops` as an array of indices (0-based)
-- Only successful operations are deleted from the sync queue
-- Failed operations stay in queue with incrementing `retryCount`
-- After 5 retries, operations are permanently discarded (likely stale or invalid)
-- Version conflicts are the most common failure — e.g., concurrent edit on same aggregate
+Only the [merge](../../web/src/db/merge-events.ts) changes the live task
+tables. A failed merge rolls back all pages. The previous cursor remains
+available for redelivery if a pull fails or the app closes before the
+cursor is saved. See [startup and catch-up](007-data-loop.md) for how a
+new device or an older database chooses its first cursor.

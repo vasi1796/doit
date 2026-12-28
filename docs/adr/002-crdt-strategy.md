@@ -32,6 +32,10 @@ We will use the following CRDT strategies:
 
 ### Application-Level Conflict Policies
 
+> **Implementation note.** The automatic restoration policies below differ
+> from the [current task lifecycle](../diagrams/005-task-lifecycle.md).
+> An edit or completion received after deletion requires an explicit restore.
+
 Beyond CRDT mechanics, we define these application-level policies:
 
 - **Edit resurrects delete**: If one device deletes a task and another edits it

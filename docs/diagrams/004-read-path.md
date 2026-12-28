@@ -1,58 +1,38 @@
-# Read Path — IndexedDB → useLiveQuery → React
+# Reading tasks in React
 
-How data flows from local storage to the UI. All reads come from IndexedDB — never from the API.
+The [startup flow](007-data-loop.md) seeds IndexedDB. Local edits and
+remote merges then update the same tables. Dexie live queries refresh
+the affected views after a transaction commits.
 
 ```mermaid
 flowchart LR
-    subgraph Write["What writes to IndexedDB"]
-        IS[Initial Sync]
-        OW[Optimistic Writes]
-        ME[Remote Merge]
-    end
-
-    subgraph IDB["IndexedDB (Dexie.js)"]
-        DB[(tasks · lists · labels<br/>taskLabels · subtasks)]
-    end
-
-    subgraph Hooks["useLiveQuery Hooks"]
-        UT[useTasks]
-        UL[useLists]
-        ULB[useLabels]
-        UTD[useTaskDetail]
-        USS[useSyncStatus]
-        UP[usePopover]
-    end
-
-    subgraph Pages["React Pages"]
-        P[Inbox · Today · Upcoming · Eisenhower · Calendar<br/>List · Label · Completed · Trash]
-    end
-
-    IS --> DB
-    OW --> DB
-    ME --> DB
-
-    DB -->|auto re-render<br/>on change| UT & UL & ULB & UTD
-
-    UT --> P
-    UL --> P
-    ULB --> P
-    UTD --> P
-    USS --> P
-    UP --> P
+    Seed[Initial read] --> DB[(IndexedDB)]
+    Local[Optimistic writes] --> DB
+    Merge[Committed pull] --> DB
+    DB --> Tasks[useTasks]
+    DB --> Lists[useLists]
+    DB --> Labels[useLabels]
+    DB --> Detail[useTaskDetail]
+    Tasks --> Pages[Task views and counts]
+    Lists --> Layout[Layout and sidebar]
+    Labels --> Layout
+    Detail --> Editor[Task detail]
 ```
 
-## What each hook queries
+| Hook | What the caller receives |
+| --- | --- |
+| [useTasks](../../web/src/hooks/useTasks.ts) | Tasks filtered by status, list or label and ordered by position. A single read transaction includes subtasks, label links and labels. |
+| [useLists](../../web/src/hooks/useLists.ts) | Lists ordered by position. |
+| [useLabels](../../web/src/hooks/useLabels.ts) | Labels ordered by position with a name fallback for older rows. |
+| [useTaskDetail](../../web/src/hooks/useTaskDetail.ts) | The selected task with its subtasks and labels. |
+| [useSyncStatus](../../web/src/hooks/useSyncStatus.ts) | Queue length from IndexedDB plus connectivity and sync activity from browser events. |
 
-| Hook | Tables | What it does |
-|------|--------|-------------|
-| `useTasks` | tasks + taskLabels + subtasks + labels | Filters by list/label/status, sorts by position, joins subtasks and labels |
-| `useLists` | lists | All user lists, sorted by position |
-| `useLabels` | labels | All user labels |
-| `useTaskDetail` | tasks + subtasks + taskLabels + labels | Single task with full subtask and label data |
-| `useSyncStatus` | syncQueue + syncState | Sync engine connection state and pending op count |
-| `usePopover` | — | Popover positioning (viewport-aware, not a data query) |
+[AppLayout](../../web/src/components/layout/AppLayout.tsx) passes shared
+lists, labels and the local day to the views. A task selection belongs
+to a particular visit to a route. [Task detail](../../web/src/components/tasks/TaskDetail.tsx)
+keeps the active title draft in React so an incoming priority or notes
+change can refresh the task without replacing text being edited.
 
-**Key points:**
-- `useLiveQuery` auto-re-renders components when IndexedDB data changes
-- No state management libraries (Redux, Zustand, etc.) — Dexie is the sole state layer
-- Three sources write to IndexedDB: initial sync, local optimistic writes, and remote event merges
+[ADR-007](../adr/007-dexie-as-state-management.md) describes the role
+of Dexie. Account checks and settings such as calendar feed status make
+their own HTTP requests.
