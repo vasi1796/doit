@@ -1,3 +1,4 @@
+import type { RemoteEvent } from './merge-events'
 import Dexie, { type Table } from 'dexie'
 import type { Task, Subtask, Label, List } from '../api/types'
 
@@ -75,6 +76,7 @@ class DoItDB extends Dexie {
   labels!: Table<StoredLabel>
   taskLabels!: Table<TaskLabel>
   subtasks!: Table<StoredSubtask>
+  replayPages!: Table<{ run: string; page: number; createdAt: number; events: RemoteEvent[] }>
   syncQueue!: Table<SyncOp>
   syncState!: Table<SyncCursor>
   userPreferences!: Table<UserPreference>
@@ -122,6 +124,9 @@ class DoItDB extends Dexie {
           ),
         )
       })
+
+    // Private staging per pull so simultaneous tabs cannot mix event pages.
+    this.version(6).stores({ replayPages: '[run+page], run, createdAt' })
   }
 }
 

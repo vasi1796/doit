@@ -1,7 +1,11 @@
 import { uuid } from './uuid'
 import { db, type SyncOp } from './database'
-import { mergeRemoteEvents } from './merge-events'
+import { mergeRemoteEvents, type RemoteEvent } from './merge-events'
 import { redirectToLogin } from '../api/http'
+
+const PAGE_SIZE = 500
+type Position = { hlc_time: number; hlc_counter: number }
+type PullPage = { events: RemoteEvent[]; cursor: Position; more?: boolean; failed_ops?: number[] }
 
 const BASE_INTERVAL = 30_000     // 30 seconds
 const MAX_INTERVAL = 300_000     // 5 minutes
@@ -170,43 +174,15 @@ export class SyncEngine {
     const cursor = await db.syncState.get('cursor')
     const body = {
       operations: ops.map(toWire),
+      limit: PAGE_SIZE,
       // First pull after seeding or upgrading also repairs missed creates.
       cursor: !pull ? undefined : cursor?.eventCursor
         ? { hlc_time: cursor.hlcTime, hlc_counter: cursor.hlcCounter }
         : { hlc_time: 0, hlc_counter: 0 },
     }
 
-    const res = await fetch('/api/v1/sync', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-
-    if (this.halted) {
-      // Halted mid-flight (sign-out): any database write past this point
-      // would recreate the wiped database via Dexie's auto-open.
-      return
-    }
-
-    if (res.status === 401) {
-      // Session expired: stop flushing under a dead session. Local data and
-      // the queue survive — the boot owner check decides whether they are
-      // kept (same user re-login) or wiped (different account).
-      this.halt()
-      redirectToLogin()
-      return
-    }
-
-    if (!res.ok) {
-      const body = await res.text().catch(() => '(unreadable)')
-      console.warn(`sync: HTTP ${res.status} — ${body}`)
-      this.increaseBackoff()
-      return
-    }
-
-    const result = await res.json()
-    if (this.halted) return
+    let result = await this.request(body)
+    if (!result) return
 
     const failedIndices = new Set<number>(result.failed_ops ?? [])
 
@@ -237,27 +213,88 @@ export class SyncEngine {
       return
     }
 
-    if (!await mergeRemoteEvents(result.events, cursor)) {
-      // Retry the whole batch from the same cursor on the next pull.
-      if (!this.mergeFailureNotified) {
-        this.mergeFailureNotified = true
-        this.notify?.('Some changes from another device could not be applied — retrying')
+    const staged = { run: uuid(), count: 0 }
+    try {
+      // Keep network waits outside the transaction. Only the last page stays
+      // in memory when committing the pull, even during a full history repair.
+      if (result.more) {
+        await db.replayPages.where('createdAt').below(Date.now() - 86_400_000).delete()
       }
+      let previous = body.cursor
+      while (result.more) {
+        const next = result.cursor
+        if (!next || !previous || next.hlc_time < previous.hlc_time ||
+          (next.hlc_time === previous.hlc_time && next.hlc_counter <= previous.hlc_counter)) {
+          throw new Error('Sync page did not advance')
+        }
+        if (this.halted) return
+        await db.replayPages.put({ run: staged.run, page: staged.count++, createdAt: Date.now(), events: result.events })
+        if (this.halted) return
+        previous = next
+        result = await this.request({ operations: [], limit: PAGE_SIZE, cursor: next })
+        if (!result) return
+        if (!result.events?.length || !result.cursor) throw new Error('Incomplete sync page')
+      }
+      if (this.halted) return
+      if (!await mergeRemoteEvents(result.events, cursor, staged)) {
+        // Retry the whole batch from the same cursor on the next pull.
+        if (!this.mergeFailureNotified) {
+          this.mergeFailureNotified = true
+          this.notify?.('Some changes from another device could not be applied — retrying')
+        }
+        this.increaseBackoff()
+        return
+      }
+      this.mergeFailureNotified = false
+
+      if (result.cursor && !this.halted) {
+        await db.syncState.put({
+          key: 'cursor',
+          eventCursor: true,
+          hlcTime: result.cursor.hlc_time,
+          hlcCounter: result.cursor.hlc_counter,
+        })
+      }
+    } finally {
+      if (staged.count && !this.halted) await db.replayPages.where('run').equals(staged.run).delete()
+    }
+    this.resetBackoff()
+  }
+
+  private async request(body: object): Promise<PullPage | undefined> {
+    const res = await fetch('/api/v1/sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+    if (this.halted) {
+      // Halted mid-flight (sign-out): any database write past this point
+      // would recreate the wiped database via Dexie's auto-open.
+      return
+    }
+
+    if (res.status === 401) {
+      // Session expired: stop flushing under a dead session. Local data and
+      // the queue survive — the boot owner check decides whether they are
+      // kept (same user re-login) or wiped (different account).
+      this.halt()
+      redirectToLogin()
+      return
+    }
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '(unreadable)')
+      console.warn(`sync: HTTP ${res.status} — ${body}`)
       this.increaseBackoff()
       return
     }
-    this.mergeFailureNotified = false
 
-    if (result.cursor && !this.halted) {
-      await db.syncState.put({
-        key: 'cursor',
-        eventCursor: true,
-        hlcTime: result.cursor.hlc_time,
-        hlcCounter: result.cursor.hlc_counter,
-      })
-    }
+    const result: PullPage = await res.json()
+    if (this.halted) return
 
-    this.resetBackoff()
+    return result
   }
 
   /** Trigger a sync soon after a local write. Debounces rapid writes. */
