@@ -427,6 +427,60 @@ func TestTaskUpdateViaRESTAndSync(t *testing.T) {
 	}
 }
 
+func TestCompleteSubtaskResponses(t *testing.T) {
+	id, sid := uuid.NewString(), uuid.NewString()
+	tests := []struct {
+		name          string
+		task, subtask string
+		signedIn      bool
+		cmdErr        error
+		status        int
+		message       string
+	}{
+		{"authenticate before parsing IDs", "bad", "bad", false, nil, http.StatusUnauthorized, "unauthorized"},
+		{"invalid task", "bad", sid, true, nil, http.StatusBadRequest, "invalid id"},
+		{"invalid subtask", id, "bad", true, nil, http.StatusBadRequest, "invalid sid"},
+		{"missing subtask", id, sid, true, domain.ErrSubtaskNotFound, http.StatusNotFound, domain.ErrSubtaskNotFound.Error()},
+		{"conflict", id, sid, true, domain.ErrVersionConflict, http.StatusConflict, domain.ErrVersionConflict.Error()},
+		{"internal details stay private", id, sid, true, fmt.Errorf("storage unavailable"), http.StatusInternalServerError, "internal error"},
+		{"completed", id, sid, true, nil, http.StatusNoContent, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmds := &mockTaskCommander{err: tc.cmdErr}
+			router := chi.NewRouter()
+			router.Post("/tasks/{id}/subtasks/{sid}/complete", NewTaskHandler(cmds, nil, zerolog.Nop()).CompleteSubtask)
+			req := httptest.NewRequest(http.MethodPost, "/tasks/"+tc.task+"/subtasks/"+tc.subtask+"/complete", nil)
+			if tc.signedIn {
+				req = withUserContext(req, uuid.New())
+			}
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rr.Code, tc.status)
+			}
+			if tc.status == http.StatusNoContent {
+				if rr.Body.Len() != 0 {
+					t.Errorf("unexpected success body %q", rr.Body.String())
+				}
+			} else {
+				var response Error
+				if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil || response.Error != tc.message {
+					t.Errorf("got %q, want error %q", rr.Body.String(), tc.message)
+				}
+			}
+			if tc.status == http.StatusBadRequest || tc.status == http.StatusUnauthorized {
+				if cmds.lastCmd != nil {
+					t.Error("invalid request dispatched a command")
+				}
+			} else if cmd, ok := cmds.lastCmd.(domain.CompleteSubtask); !ok || cmd.SubtaskID.String() != sid {
+				t.Error("expected a completion for the requested subtask")
+			}
+		})
+	}
+}
+
 func TestTaskHandlerCreateSubtask(t *testing.T) {
 	taskID := uuid.New()
 

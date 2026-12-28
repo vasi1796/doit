@@ -130,9 +130,5 @@ func (h *LabelHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	err := h.cmds.DeleteLabel(r.Context(), labelID, userID, domain.DeleteLabel{
 		DeletedAt: time.Now().UTC(),
 	})
-	if mapDomainError(w, h.logger, err) {
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	writeCommandResult(w, h.logger, err)
 }

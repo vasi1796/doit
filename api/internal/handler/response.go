@@ -61,6 +61,13 @@ func requireUserID(w http.ResponseWriter, logger zerolog.Logger, r *http.Request
 	return userID, true
 }
 
+// writeCommandResult handles mutations with no response body on success.
+func writeCommandResult(w http.ResponseWriter, logger zerolog.Logger, err error) {
+	if !mapDomainError(w, logger, err) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // mapDomainError maps domain and eventstore errors to HTTP status codes.
 // Returns true if an error was handled, false if err is nil.
 func mapDomainError(w http.ResponseWriter, logger zerolog.Logger, err error) bool {
