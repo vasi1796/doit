@@ -71,7 +71,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
 
     setSubmitting(true)
     try {
-      const taskId = await operations.createTask({
+      await operations.createTask({
         title: trimmed,
         description: description.trim() || undefined,
         priority,
@@ -79,16 +79,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
         due_time: dueTime || undefined,
         list_id: selectedListId || undefined,
         position: Date.now().toString(),
-      })
-
-      // Recurrence is set via update after creation (not supported on create endpoint)
-      if (recurrence) {
-        await operations.updateTask(taskId, { recurrence_rule: recurrence })
-      }
-
-      if (selectedLabelIds.length > 0) {
-        await Promise.allSettled(selectedLabelIds.map(id => operations.addLabel(taskId, id)))
-      }
+      }, { recurrenceRule: recurrence, labelIds: selectedLabelIds })
 
       resetForm()
       toast('Task created', 'success')
@@ -209,6 +200,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
                     <button
                       key={label.id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => toggleLabel(label.id)}
                       className={`text-[12px] px-2.5 py-1 rounded-full font-medium transition-all ${
                         selected ? 'ring-1 ring-offset-1' : 'opacity-40 hover:opacity-70'

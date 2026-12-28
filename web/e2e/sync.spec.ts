@@ -373,3 +373,47 @@ test('completing from detail keeps outstanding subtasks and uses 44px targets', 
   await complete.click()
   await expect.poll(() => changes).toEqual(['CompleteTask'])
 })
+
+test('Quick Add keeps the whole draft when the last label cannot be queued', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await page.route('**/api/v1/labels', route => route.fulfill({ json: [
+    { id: 'travel', name: 'Travel', colour: '#000000', position: 'a' },
+  ] }))
+  const changes: string[] = []
+  await page.route('**/api/v1/sync', route => {
+    for (const op of route.request().postDataJSON().operations) changes.push(op.type)
+    return route.fulfill({ json: { events: [] } })
+  })
+  await page.goto('/inbox')
+  await page.getByRole('button', { name: 'New task...', exact: true }).click()
+  const title = page.getByRole('textbox', { name: 'Task name' })
+  await title.fill('Plan trip')
+  await page.getByRole('button', { name: 'No repeat' }).click()
+  await page.getByRole('button', { name: 'Weekly' }).click()
+  await page.getByRole('main').getByRole('button', { name: 'Travel' }).click()
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add = function (value, key) {
+      if (this.name === 'syncQueue' && value.operationType === 'AddLabel') {
+        IDBObjectStore.prototype.add = add
+        throw new DOMException('Queue full', 'QuotaExceededError')
+      }
+      return add.call(this, value, key)
+    }
+  })
+  await title.press('Enter')
+  await expect(page.getByText(/Queue full/)).toBeVisible()
+  await expect(title).toHaveValue('Plan trip')
+  const rows = page.getByTestId('task-row')
+  await expect(rows).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Travel/, pressed: true })).toBeVisible()
+  await title.press('Enter')
+  await expect(title).toHaveValue('')
+  await expect(title).toBeFocused()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Plan trip')
+  await expect(rows).toContainText('weekly')
+  await expect(rows).toContainText('Travel')
+  await expect.poll(() => changes).toEqual(['CreateTask', 'UpdateTask', 'AddLabel'])
+})

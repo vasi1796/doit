@@ -27,6 +27,7 @@ vi.mock('../db/database', async (importOriginal) => {
       transaction: (_mode: string, _tables: unknown[], run: () => Promise<unknown>) => run(),
       tasks: makeTable(tasks),
       labels: makeTable(labels),
+      taskLabels: { put: vi.fn() },
       syncQueue: {
         add: async (op: Record<string, unknown>) => {
           queued.push(op)
@@ -98,6 +99,20 @@ describe('operations — optimistic writes and sync queueing', () => {
       expect(hlcs[field]).toEqual({ time: T0, counter: 7 })
     }
     expect(queued[0]).toMatchObject({ operationType: 'CreateTask', aggregateId: id })
+  })
+
+  it('queues a complete Quick Add draft in command order before nudging sync once', async () => {
+    const data = { title: 'Train', priority: 1, position: 'a' } as const
+    const id = await operations.createTask(data, { recurrenceRule: 'weekly', labelIds: ['work', 'travel'] })
+
+    expect(tasks.get(id)).toMatchObject({ ...data, recurrence_rule: 'weekly' })
+    expect(queued.map(op => [op.aggregateId, op.operationType, JSON.parse(String(op.data))])).toEqual([
+      [id, 'CreateTask', data],
+      [id, 'UpdateTask', { recurrence_rule: 'weekly' }],
+      [id, 'AddLabel', { label_id: 'work' }],
+      [id, 'AddLabel', { label_id: 'travel' }],
+    ])
+    expect(nudge).toHaveBeenCalledOnce()
   })
 
   it('an update with only undefined fields queues nothing', async () => {
