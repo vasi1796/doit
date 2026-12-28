@@ -98,70 +98,90 @@ func TestListHandleUpdate(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		setup     setup
-		update    func(agg *ListAggregate) ([]eventstore.Event, error)
-		wantType  eventstore.EventType
-		wantErr   error
+		name     string
+		setup    setup
+		update   func(agg *ListAggregate) ([]eventstore.Event, error)
+		wantType eventstore.EventType
+		wantErr  error
 	}{
 		{
-			name:     "rename active list",
-			setup:    active,
-			update:   func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC) },
+			name:  "rename active list",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC)
+			},
 			wantType: eventstore.EventListNameUpdated,
 		},
 		{
-			name:    "rename to empty name",
-			setup:   active,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateListName{Name: ""}, testHLC) },
+			name:  "rename to empty name",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateListName{Name: ""}, testHLC)
+			},
 			wantErr: ErrEmptyName,
 		},
 		{
-			name:    "rename list that was never created",
-			setup:   notCreated,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC) },
+			name:  "rename list that was never created",
+			setup: notCreated,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC)
+			},
 			wantErr: ErrListNotFound,
 		},
 		{
-			name:    "rename deleted list",
-			setup:   deleted,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC) },
+			name:  "rename deleted list",
+			setup: deleted,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateListName{Name: "Home"}, testHLC)
+			},
 			wantErr: ErrListAlreadyDeleted,
 		},
 		{
-			name:     "recolour active list",
-			setup:    active,
-			update:   func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateListColour{Colour: "#00ff00"}, testHLC) },
+			name:  "recolour active list",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateListColour{Colour: "#00ff00"}, testHLC)
+			},
 			wantType: eventstore.EventListColourUpdated,
 		},
 		{
-			name:    "recolour deleted list",
-			setup:   deleted,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateListColour{Colour: "#00ff00"}, testHLC) },
+			name:  "recolour deleted list",
+			setup: deleted,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateListColour{Colour: "#00ff00"}, testHLC)
+			},
 			wantErr: ErrListAlreadyDeleted,
 		},
 		{
-			name:    "recolour to empty colour",
-			setup:   active,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateListColour{Colour: ""}, testHLC) },
+			name:  "recolour to empty colour",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateListColour{Colour: ""}, testHLC)
+			},
 			wantErr: ErrEmptyColour,
 		},
 		{
-			name:     "reorder active list",
-			setup:    active,
-			update:   func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderList{Position: "aO"}, testHLC) },
+			name:  "reorder active list",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderList{Position: "aO"}, testHLC)
+			},
 			wantType: eventstore.EventListReordered,
 		},
 		{
-			name:    "reorder to empty position",
-			setup:   active,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderList{Position: ""}, testHLC) },
+			name:  "reorder to empty position",
+			setup: active,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderList{Position: ""}, testHLC)
+			},
 			wantErr: ErrEmptyPosition,
 		},
 		{
-			name:    "reorder deleted list",
-			setup:   deleted,
-			update:  func(a *ListAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderList{Position: "aO"}, testHLC) },
+			name:  "reorder deleted list",
+			setup: deleted,
+			update: func(a *ListAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderList{Position: "aO"}, testHLC)
+			},
 			wantErr: ErrListAlreadyDeleted,
 		},
 	}

@@ -20,10 +20,10 @@ func NewListAggregate() *ListAggregate {
 	return &ListAggregate{}
 }
 
-func (a *ListAggregate) ID() uuid.UUID      { return a.id }
-func (a *ListAggregate) Version() int        { return a.version }
-func (a *ListAggregate) UserID() uuid.UUID   { return a.userID }
-func (a *ListAggregate) IsDeleted() bool     { return a.deleted }
+func (a *ListAggregate) ID() uuid.UUID     { return a.id }
+func (a *ListAggregate) Version() int      { return a.version }
+func (a *ListAggregate) UserID() uuid.UUID { return a.userID }
+func (a *ListAggregate) IsDeleted() bool   { return a.deleted }
 
 func (a *ListAggregate) Apply(e eventstore.Event) {
 	a.version = e.Version

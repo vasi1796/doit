@@ -85,21 +85,27 @@ func TestLabelHandleUpdate(t *testing.T) {
 		wantErr  error
 	}{
 		{
-			name:     "rename active label",
-			agg:      newActive,
-			update:   func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateLabelName{Name: "Important"}, testHLC) },
+			name: "rename active label",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateLabelName{Name: "Important"}, testHLC)
+			},
 			wantType: eventstore.EventLabelNameUpdated,
 		},
 		{
-			name:    "rename to empty name",
-			agg:     newActive,
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateLabelName{Name: ""}, testHLC) },
+			name: "rename to empty name",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateLabelName{Name: ""}, testHLC)
+			},
 			wantErr: ErrEmptyName,
 		},
 		{
-			name:    "rename label that was never created",
-			agg:     func() *LabelAggregate { return NewLabelAggregate() },
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateName(UpdateLabelName{Name: "Important"}, testHLC) },
+			name: "rename label that was never created",
+			agg:  func() *LabelAggregate { return NewLabelAggregate() },
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateName(UpdateLabelName{Name: "Important"}, testHLC)
+			},
 			wantErr: ErrLabelNotFound,
 		},
 		{
@@ -113,31 +119,41 @@ func TestLabelHandleUpdate(t *testing.T) {
 				agg.Apply(events[0])
 				return agg
 			},
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateLabelColour{Colour: "#00ff00"}, testHLC) },
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateLabelColour{Colour: "#00ff00"}, testHLC)
+			},
 			wantErr: ErrLabelAlreadyDeleted,
 		},
 		{
-			name:     "recolour active label",
-			agg:      newActive,
-			update:   func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateLabelColour{Colour: "#00ff00"}, testHLC) },
+			name: "recolour active label",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateLabelColour{Colour: "#00ff00"}, testHLC)
+			},
 			wantType: eventstore.EventLabelColourUpdated,
 		},
 		{
-			name:    "recolour to empty colour",
-			agg:     newActive,
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleUpdateColour(UpdateLabelColour{Colour: ""}, testHLC) },
+			name: "recolour to empty colour",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleUpdateColour(UpdateLabelColour{Colour: ""}, testHLC)
+			},
 			wantErr: ErrEmptyColour,
 		},
 		{
-			name:     "reorder active label",
-			agg:      newActive,
-			update:   func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderLabel{Position: "aO"}, testHLC) },
+			name: "reorder active label",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderLabel{Position: "aO"}, testHLC)
+			},
 			wantType: eventstore.EventLabelReordered,
 		},
 		{
-			name:    "reorder to empty position",
-			agg:     newActive,
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderLabel{Position: ""}, testHLC) },
+			name: "reorder to empty position",
+			agg:  newActive,
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderLabel{Position: ""}, testHLC)
+			},
 			wantErr: ErrEmptyPosition,
 		},
 		{
@@ -151,7 +167,9 @@ func TestLabelHandleUpdate(t *testing.T) {
 				agg.Apply(events[0])
 				return agg
 			},
-			update:  func(a *LabelAggregate) ([]eventstore.Event, error) { return a.HandleReorder(ReorderLabel{Position: "aO"}, testHLC) },
+			update: func(a *LabelAggregate) ([]eventstore.Event, error) {
+				return a.HandleReorder(ReorderLabel{Position: "aO"}, testHLC)
+			},
 			wantErr: ErrLabelAlreadyDeleted,
 		},
 	}

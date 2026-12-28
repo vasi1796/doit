@@ -56,6 +56,9 @@ jobs:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
 
+      - name: Check Go formatting in both modules
+        run: make fmt-check
+
       - name: Go vet
         working-directory: api
         run: go vet ./...

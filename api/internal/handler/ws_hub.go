@@ -81,7 +81,6 @@ func (h *Hub) Notify(userID uuid.UUID) {
 	}
 }
 
-
 func (c *Client) readPump() {
 	defer func() {
 		c.hub.Unregister(c.userID, c)

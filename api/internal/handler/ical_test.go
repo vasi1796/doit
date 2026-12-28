@@ -319,10 +319,10 @@ func TestICalDateTimeFormatting(t *testing.T) {
 	// Verify that parseDateAndTime produces timestamps that format correctly
 	// for the iCal DTSTART field.
 	tests := []struct {
-		name     string
-		date     string
-		timeStr  string
-		wantFmt  string
+		name    string
+		date    string
+		timeStr string
+		wantFmt string
 	}{
 		{
 			name:    "morning time",
