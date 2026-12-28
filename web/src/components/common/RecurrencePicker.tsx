@@ -54,7 +54,3 @@ export function RecurrencePicker({ value, onChange }: RecurrencePickerProps) {
     </>
   )
 }
-
-export function recurrenceLabel(rule: string): string {
-  return RULES.find((r) => r.value === rule)?.label || ''
-}

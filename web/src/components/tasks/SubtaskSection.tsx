@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import * as operations from '../../db/operations'
-import { useToast } from '../common/Toast'
+import { useToast } from '../../hooks/useToast'
 import type { Subtask } from '../../api/types'
 
 function SubtaskItem({ subtask, taskId }: { subtask: Subtask; taskId: string }) {

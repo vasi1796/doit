@@ -1,7 +1,7 @@
 import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import * as operations from '../db/operations'
 import { useTasks } from '../hooks/useTasks'
-import { useToast } from '../components/common/Toast'
+import { useToast } from '../hooks/useToast'
 import { EmptyState } from '../components/common/EmptyState'
 import { PriorityFlag } from '../components/common/PriorityDot'
 import { daysUntilTTL } from '../utils/date'

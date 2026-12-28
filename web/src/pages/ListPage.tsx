@@ -1,6 +1,6 @@
 import { useParams, Navigate } from 'react-router'
 import { useTasks } from '../hooks/useTasks'
-import { useLayoutContext } from '../components/layout/AppLayout'
+import { useLayoutContext } from '../hooks/useLayoutContext'
 import { TaskList } from '../components/tasks/TaskList'
 import { QuickAdd } from '../components/tasks/QuickAdd'
 

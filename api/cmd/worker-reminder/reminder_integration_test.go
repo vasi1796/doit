@@ -96,10 +96,10 @@ func TestSendMorningDigest(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
-		name             string
-		setup            func(t *testing.T) uuid.UUID
-		wantLogCount     int // expected total rows in reminder_log for this user
-		wantTaskCount    int // expected task_count value in the log (only checked if wantLogCount > 0)
+		name          string
+		setup         func(t *testing.T) uuid.UUID
+		wantLogCount  int // expected total rows in reminder_log for this user
+		wantTaskCount int // expected task_count value in the log (only checked if wantLogCount > 0)
 	}{
 		{
 			name: "sends digest for date-only tasks",

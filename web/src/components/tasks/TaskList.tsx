@@ -19,7 +19,7 @@ import {
 import type { Task } from '../../api/types'
 import { SortableTaskItem } from './TaskItem'
 import { EmptyState } from '../common/EmptyState'
-import { useToast } from '../common/Toast'
+import { useToast } from '../../hooks/useToast'
 import { computeDropPosition } from '../../utils/reorder'
 import * as operations from '../../db/operations'
 

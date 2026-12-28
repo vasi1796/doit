@@ -1,4 +1,4 @@
-.PHONY: build run test test-verbose test-integration test-fullstack lint migrate rebuild-projections worker-reminder docker-up docker-down backup-db fmt vet help web-install web-dev web-build web-test web-lint docker-logs generate
+.PHONY: build run test test-verbose test-integration test-fullstack lint migrate rebuild-projections worker-reminder docker-up docker-down backup-db fmt fmt-check vet help web-install web-dev web-build web-test web-lint docker-logs generate
 
 # Default target
 help: ## Show this help
@@ -30,7 +30,14 @@ lint: ## Run golangci-lint
 	cd api && golangci-lint run ./...
 
 fmt: ## Format Go source files
-	cd api && gofmt -s -w .
+	gofmt -s -w api deploy
+
+fmt-check: ## Check Go formatting without changing files
+	@files=$$(gofmt -s -l api deploy) || exit 1; \
+	if [ -n "$$files" ]; then \
+		printf 'Run make fmt to format these files\n%s\n' "$$files"; \
+		exit 1; \
+	fi
 
 vet: ## Run go vet
 	cd api && go vet ./...

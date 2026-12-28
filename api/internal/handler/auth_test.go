@@ -15,9 +15,9 @@ import (
 )
 
 type mockOAuthExchanger struct {
-	authURL  string
-	user     *auth.GoogleUser
-	exchErr  error
+	authURL string
+	user    *auth.GoogleUser
+	exchErr error
 }
 
 func (m *mockOAuthExchanger) AuthURL(state string) string {

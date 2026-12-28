@@ -20,10 +20,10 @@ func NewLabelAggregate() *LabelAggregate {
 	return &LabelAggregate{}
 }
 
-func (a *LabelAggregate) ID() uuid.UUID      { return a.id }
-func (a *LabelAggregate) Version() int        { return a.version }
-func (a *LabelAggregate) UserID() uuid.UUID   { return a.userID }
-func (a *LabelAggregate) IsDeleted() bool     { return a.deleted }
+func (a *LabelAggregate) ID() uuid.UUID     { return a.id }
+func (a *LabelAggregate) Version() int      { return a.version }
+func (a *LabelAggregate) UserID() uuid.UUID { return a.userID }
+func (a *LabelAggregate) IsDeleted() bool   { return a.deleted }
 
 func (a *LabelAggregate) Apply(e eventstore.Event) {
 	a.version = e.Version

@@ -75,7 +75,3 @@ export function PriorityPicker({ value, onChange, compact = false }: PriorityPic
     </div>
   )
 }
-
-export function priorityLabel(value: Priority): string {
-  return PRIORITIES[value]?.label || 'None'
-}

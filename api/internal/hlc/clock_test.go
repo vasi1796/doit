@@ -64,9 +64,9 @@ func TestCompare(t *testing.T) {
 
 func TestClockNow(t *testing.T) {
 	tests := []struct {
-		name        string
-		wallTimes   []time.Time
-		wantTimes   []time.Time
+		name         string
+		wallTimes    []time.Time
+		wantTimes    []time.Time
 		wantCounters []int
 	}{
 		{
