@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,13 +139,18 @@ func newTestSyncHandler(cmds SyncCommander) *SyncHandler {
 	)
 }
 
-func doSyncRequest(t *testing.T, handler *SyncHandler, userID uuid.UUID, body syncRequest) *httptest.ResponseRecorder {
+func syncJSON(t *testing.T, data any) json.RawMessage {
 	t.Helper()
-	data, err := json.Marshal(body)
+	raw, err := json.Marshal(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", bytes.NewReader(data))
+	return raw
+}
+
+func doSyncRequest(t *testing.T, handler *SyncHandler, userID uuid.UUID, body syncRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", bytes.NewReader(syncJSON(t, body)))
 	req.Header.Set("Content-Type", "application/json")
 	ctx := auth.WithUserID(req.Context(), userID)
 	req = req.WithContext(ctx)
@@ -164,7 +170,7 @@ func TestSyncCreateTask(t *testing.T) {
 			{
 				Type:        "CreateTask",
 				AggregateID: taskID.String(),
-				Data:        map[string]any{"title": "Test task", "priority": 1, "position": "a"},
+				Data:        syncJSON(t, map[string]any{"title": "Test task", "priority": 1, "position": "a"}),
 				HLCTime:     time.Now().UnixMilli(),
 				HLCCounter:  0,
 			},
@@ -186,9 +192,9 @@ func TestSyncMultipleOperations(t *testing.T) {
 
 	w := doSyncRequest(t, h, userID, syncRequest{
 		Operations: []syncOperation{
-			{Type: "CreateTask", AggregateID: uuid.New().String(), Data: map[string]any{"title": "Task 1", "priority": 0, "position": "a"}, HLCTime: time.Now().UnixMilli()},
-			{Type: "CompleteTask", AggregateID: uuid.New().String(), Data: map[string]any{}, HLCTime: time.Now().UnixMilli()},
-			{Type: "CreateList", AggregateID: uuid.New().String(), Data: map[string]any{"name": "Work", "colour": "#ff0000", "position": "a"}, HLCTime: time.Now().UnixMilli()},
+			{Type: "CreateTask", AggregateID: uuid.New().String(), Data: syncJSON(t, map[string]any{"title": "Task 1", "priority": 0, "position": "a"}), HLCTime: time.Now().UnixMilli()},
+			{Type: "CompleteTask", AggregateID: uuid.New().String(), Data: syncJSON(t, map[string]any{}), HLCTime: time.Now().UnixMilli()},
+			{Type: "CreateList", AggregateID: uuid.New().String(), Data: syncJSON(t, map[string]any{"name": "Work", "colour": "#ff0000", "position": "a"}), HLCTime: time.Now().UnixMilli()},
 		},
 	})
 
@@ -207,7 +213,7 @@ func TestSyncInvalidAggregateID(t *testing.T) {
 
 	w := doSyncRequest(t, h, userID, syncRequest{
 		Operations: []syncOperation{
-			{Type: "CreateTask", AggregateID: "not-a-uuid", Data: map[string]any{"title": "Bad", "priority": 0, "position": "a"}, HLCTime: time.Now().UnixMilli()},
+			{Type: "CreateTask", AggregateID: "not-a-uuid", Data: syncJSON(t, map[string]any{"title": "Bad", "priority": 0, "position": "a"}), HLCTime: time.Now().UnixMilli()},
 		},
 	})
 
@@ -232,7 +238,7 @@ func TestSyncUnknownOperationType(t *testing.T) {
 
 	w := doSyncRequest(t, h, userID, syncRequest{
 		Operations: []syncOperation{
-			{Type: "UnknownOp", AggregateID: uuid.New().String(), Data: map[string]any{}, HLCTime: time.Now().UnixMilli()},
+			{Type: "UnknownOp", AggregateID: uuid.New().String(), Data: syncJSON(t, map[string]any{}), HLCTime: time.Now().UnixMilli()},
 		},
 	})
 
@@ -255,7 +261,7 @@ func TestSyncUpdateTaskDispatchesFieldCommands(t *testing.T) {
 			{
 				Type:        "UpdateTask",
 				AggregateID: taskID.String(),
-				Data:        map[string]any{"title": "New title", "priority": float64(2)},
+				Data:        syncJSON(t, map[string]any{"title": "New title", "priority": float64(2)}),
 				HLCTime:     time.Now().UnixMilli(),
 			},
 		},
@@ -297,7 +303,7 @@ func TestSyncUpdateTaskPositionOnlyDispatchesReorder(t *testing.T) {
 			{
 				Type:        "UpdateTask",
 				AggregateID: taskID.String(),
-				Data:        map[string]any{"position": "b"},
+				Data:        syncJSON(t, map[string]any{"position": "b"}),
 				HLCTime:     time.Now().UnixMilli(),
 			},
 		},
@@ -545,7 +551,7 @@ func TestSyncDispatchOpAllTypes(t *testing.T) {
 					{
 						Type:        tc.opType,
 						AggregateID: aggID.String(),
-						Data:        tc.data,
+						Data:        syncJSON(t, tc.data),
 						HLCTime:     time.Now().UnixMilli(),
 					},
 				},
@@ -592,6 +598,16 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 		data      map[string]any
 		wantCalls []string
 	}{
+		{
+			name:      "explicit clears and zero priority are edits",
+			data:      map[string]any{"description": "", "priority": 0, "recurrence_rule": ""},
+			wantCalls: []string{"UpdateTaskDescription", "UpdateTaskPriority", "UpdateTaskRecurrence"},
+		},
+		{
+			name:      "unrecognised fields do not block a known edit",
+			data:      map[string]any{"title": "Edited", "extra": []int{1}},
+			wantCalls: []string{"UpdateTaskTitle:Edited"},
+		},
 		{
 			name:      "description only",
 			data:      map[string]any{"description": "A detailed description"},
@@ -661,7 +677,7 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 					{
 						Type:        "UpdateTask",
 						AggregateID: taskID.String(),
-						Data:        tc.data,
+						Data:        syncJSON(t, tc.data),
 						HLCTime:     time.Now().UnixMilli(),
 					},
 				},
@@ -696,26 +712,50 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 	}
 }
 
-func TestSyncMalformedDataDoesNotPanic(t *testing.T) {
-	cmds := &mockSyncCommander{}
-	h := newTestSyncHandler(cmds)
-	userID := uuid.New()
-
-	// Send a CreateTask with priority as string instead of number — should not panic
-	w := doSyncRequest(t, h, userID, syncRequest{
-		Operations: []syncOperation{
-			{
-				Type:        "CreateTask",
-				AggregateID: uuid.New().String(),
-				Data:        map[string]any{"title": 12345, "priority": "not-a-number", "position": nil},
-				HLCTime:     time.Now().UnixMilli(),
-			},
-		},
-	})
-
-	// Should not panic — strVal/intVal handle wrong types gracefully
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (should not panic)", w.Code)
+func TestSyncRejectsMalformedFieldsWithoutApplyingPartialEdits(t *testing.T) {
+	tests := []struct {
+		name string
+		op   string
+		data any
+	}{
+		{"non-object data", OpUpdateTask, []int{1}},
+		{"create with a string priority", OpCreateTask, map[string]any{"title": "New", "position": "a", "priority": "2"}},
+		{"create with a fractional priority", OpCreateTask, map[string]any{"title": "New", "priority": 1.5}},
+		{"invalid title", OpUpdateTask, map[string]any{"title": 123, "priority": 2}},
+		{"string priority", OpUpdateTask, map[string]any{"title": "Partial", "priority": "high"}},
+		{"fractional priority", OpUpdateTask, map[string]any{"title": "Partial", "priority": 1.5}},
+		{"rounded fraction", OpUpdateTask, map[string]any{"priority": json.Number("1.000000000000000001")}},
+		{"oversized priority", OpUpdateTask, map[string]any{"priority": json.Number("1e400")}},
+		{"negative priority", OpUpdateTask, map[string]any{"priority": -1}},
+		{"out of range priority", OpUpdateTask, map[string]any{"priority": 4}},
+		{"null priority", OpUpdateTask, map[string]any{"title": "Partial", "priority": nil}},
+		{"object description", OpUpdateTask, map[string]any{"title": "Partial", "description": map[string]any{}}},
+		{"null description", OpUpdateTask, map[string]any{"description": nil}},
+		{"boolean recurrence", OpUpdateTask, map[string]any{"recurrence_rule": false}},
+		{"array due time", OpUpdateTask, map[string]any{"due_time": []int{12, 30}}},
+		{"invalid move position", OpUpdateTask, map[string]any{"list_id": nil, "position": 1}},
+		{"invalid subtask title", OpUpdateSubtaskTitle, map[string]any{"subtask_id": uuid.New(), "title": false}},
+		{"invalid list icon", OpCreateList, map[string]any{"name": "Work", "icon": 7}},
+		{"invalid list colour", OpUpdateList, map[string]any{"name": "Work", "colour": true}},
+		{"invalid label position", OpUpdateLabel, map[string]any{"name": "Work", "position": []string{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmds := &mockSyncCommander{}
+			w := doSyncRequest(t, newTestSyncHandler(cmds), uuid.New(), syncRequest{
+				Operations: []syncOperation{
+					{Type: tt.op, AggregateID: uuid.New().String(), Data: syncJSON(t, tt.data)},
+					{Type: OpCompleteTask, AggregateID: uuid.New().String()},
+				},
+			})
+			var resp syncResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !slices.Equal(resp.FailedOps, []int{0}) {
+				t.Errorf("unexpected sync response %d %s", w.Code, w.Body.String())
+			}
+			if !slices.Equal(cmds.calls, []string{"CompleteTask"}) {
+				t.Errorf("commands = %v, want only the unrelated completion", cmds.calls)
+			}
+		})
 	}
 }
 

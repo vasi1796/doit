@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -92,12 +93,12 @@ type syncRequest struct {
 }
 
 type syncOperation struct {
-	OperationID *uuid.UUID     `json:"operation_id,omitempty"`
-	Type        string         `json:"type"`
-	AggregateID string         `json:"aggregate_id"`
-	Data        map[string]any `json:"data"`
-	HLCTime     int64          `json:"hlc_time"`
-	HLCCounter  int            `json:"hlc_counter"`
+	OperationID *uuid.UUID      `json:"operation_id,omitempty"`
+	Type        string          `json:"type"`
+	AggregateID string          `json:"aggregate_id"`
+	Data        json.RawMessage `json:"data"`
+	HLCTime     int64           `json:"hlc_time"`
+	HLCCounter  int             `json:"hlc_counter"`
 }
 
 type syncCursor struct {
@@ -207,33 +208,36 @@ func (h *SyncHandler) applyOperation(r *http.Request, userID, aggID uuid.UUID, o
 
 func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op syncOperation) error {
 	ctx := r.Context()
-	data := op.Data
+	payload, err := decodeSyncData(op.Data)
+	if err != nil {
+		return err
+	}
+	data := payload.text
 
 	switch op.Type {
 	case OpCreateTask:
 		cmd := domain.CreateTask{
-			TaskID:   aggID,
-			UserID:   userID,
-			Title:    strVal(data, "title"),
-			Priority: domain.Priority(intVal(data, "priority")),
-			Position: strVal(data, "position"),
+			TaskID:      aggID,
+			UserID:      userID,
+			Title:       data["title"],
+			Description: data["description"],
+			Position:    data["position"],
 		}
-		if v, ok := data["description"]; ok && v != nil {
-			cmd.Description = strVal(data, "description")
+		if payload.priority != nil {
+			cmd.Priority = *payload.priority
 		}
-		if v, ok := data["due_date"]; ok && v != nil && v != "" {
-			t, err := time.Parse("2006-01-02", strVal(data, "due_date"))
+		if v := data["due_date"]; v != "" {
+			t, err := time.Parse(time.DateOnly, v)
 			if err != nil {
 				return fmt.Errorf("sync: invalid due_date: %w", err)
 			}
 			cmd.DueDate = &t
 		}
-		if v, ok := data["due_time"]; ok && v != nil && v != "" {
-			s := strVal(data, "due_time")
-			cmd.DueTime = &s
+		if v := data["due_time"]; v != "" {
+			cmd.DueTime = &v
 		}
-		if v, ok := data["list_id"]; ok && v != nil && v != "" {
-			id, err := uuid.Parse(strVal(data, "list_id"))
+		if v := data["list_id"]; v != "" {
+			id, err := uuid.Parse(v)
 			if err != nil {
 				return fmt.Errorf("sync: invalid list_id: %w", err)
 			}
@@ -242,7 +246,7 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.CreateTask(ctx, cmd)
 
 	case OpUpdateTask:
-		return h.dispatchUpdateTask(ctx, aggID, userID, data)
+		return h.dispatchUpdateTask(ctx, aggID, userID, payload)
 
 	case OpCompleteTask:
 		return h.cmds.CompleteTask(ctx, aggID, userID, domain.CompleteTask{CompletedAt: time.Now().UTC()})
@@ -257,32 +261,32 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.RestoreTask(ctx, aggID, userID, domain.RestoreTask{})
 
 	case OpAddLabel:
-		labelID, err := uuid.Parse(strVal(data, "label_id"))
+		labelID, err := uuid.Parse(data["label_id"])
 		if err != nil {
 			return err
 		}
 		return h.cmds.AddLabel(ctx, aggID, userID, domain.AddLabel{LabelID: labelID})
 
 	case OpRemoveLabel:
-		labelID, err := uuid.Parse(strVal(data, "label_id"))
+		labelID, err := uuid.Parse(data["label_id"])
 		if err != nil {
 			return err
 		}
 		return h.cmds.RemoveLabel(ctx, aggID, userID, domain.RemoveLabel{LabelID: labelID})
 
 	case OpCreateSubtask:
-		subtaskID, err := uuid.Parse(strVal(data, "subtask_id"))
+		subtaskID, err := uuid.Parse(data["subtask_id"])
 		if err != nil {
 			return err
 		}
 		return h.cmds.CreateSubtask(ctx, aggID, userID, domain.CreateSubtask{
 			SubtaskID: subtaskID,
-			Title:     strVal(data, "title"),
-			Position:  strVal(data, "position"),
+			Title:     data["title"],
+			Position:  data["position"],
 		})
 
 	case OpCompleteSubtask:
-		subtaskID, err := uuid.Parse(strVal(data, "subtask_id"))
+		subtaskID, err := uuid.Parse(data["subtask_id"])
 		if err != nil {
 			return err
 		}
@@ -292,30 +296,30 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		})
 
 	case OpUncompleteSubtask:
-		subtaskID, err := uuid.Parse(strVal(data, "subtask_id"))
+		subtaskID, err := uuid.Parse(data["subtask_id"])
 		if err != nil {
 			return err
 		}
 		return h.cmds.UncompleteSubtask(ctx, aggID, userID, domain.UncompleteSubtask{SubtaskID: subtaskID})
 
 	case OpUpdateSubtaskTitle:
-		subtaskID, err := uuid.Parse(strVal(data, "subtask_id"))
+		subtaskID, err := uuid.Parse(data["subtask_id"])
 		if err != nil {
 			return err
 		}
 		return h.cmds.UpdateSubtaskTitle(ctx, aggID, userID, domain.UpdateSubtaskTitle{
 			SubtaskID: subtaskID,
-			Title:     strVal(data, "title"),
+			Title:     data["title"],
 		})
 
 	case OpCreateList:
 		return h.cmds.CreateList(ctx, domain.CreateList{
 			ListID:   aggID,
 			UserID:   userID,
-			Name:     strVal(data, "name"),
-			Colour:   strVal(data, "colour"),
-			Icon:     strVal(data, "icon"),
-			Position: strVal(data, "position"),
+			Name:     data["name"],
+			Colour:   data["colour"],
+			Icon:     data["icon"],
+			Position: data["position"],
 		})
 
 	case OpDeleteList:
@@ -325,16 +329,13 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		// Field validation (empty name/colour) happens in the domain so an
 		// invalid edit fails the op rather than being silently dropped.
 		cmd := domain.UpdateList{}
-		if _, ok := data["name"]; ok {
-			name := strVal(data, "name")
+		if name, ok := data["name"]; ok {
 			cmd.Name = &name
 		}
-		if _, ok := data["colour"]; ok {
-			colour := strVal(data, "colour")
+		if colour, ok := data["colour"]; ok {
 			cmd.Colour = &colour
 		}
-		if _, ok := data["position"]; ok {
-			position := strVal(data, "position")
+		if position, ok := data["position"]; ok {
 			cmd.Position = &position
 		}
 		return h.cmds.UpdateList(ctx, aggID, userID, cmd)
@@ -343,9 +344,9 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.CreateLabel(ctx, domain.CreateLabel{
 			LabelID:  aggID,
 			UserID:   userID,
-			Name:     strVal(data, "name"),
-			Colour:   strVal(data, "colour"),
-			Position: strVal(data, "position"),
+			Name:     data["name"],
+			Colour:   data["colour"],
+			Position: data["position"],
 		})
 
 	case OpDeleteLabel:
@@ -353,16 +354,13 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 
 	case OpUpdateLabel:
 		cmd := domain.UpdateLabel{}
-		if _, ok := data["name"]; ok {
-			name := strVal(data, "name")
+		if name, ok := data["name"]; ok {
 			cmd.Name = &name
 		}
-		if _, ok := data["colour"]; ok {
-			colour := strVal(data, "colour")
+		if colour, ok := data["colour"]; ok {
 			cmd.Colour = &colour
 		}
-		if _, ok := data["position"]; ok {
-			position := strVal(data, "position")
+		if position, ok := data["position"]; ok {
 			cmd.Position = &position
 		}
 		return h.cmds.UpdateLabel(ctx, aggID, userID, cmd)
@@ -372,82 +370,95 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 	}
 }
 
-func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid.UUID, data map[string]any) error {
+func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid.UUID, payload syncData) error {
+	data := payload.text
 	var patch domain.UpdateTask
 	var dueDate *time.Time
-	if v, ok := data["due_date"]; ok && v != nil && v != "" {
-		t, err := time.Parse("2006-01-02", strVal(data, "due_date"))
+	if v := data["due_date"]; v != "" {
+		t, err := time.Parse(time.DateOnly, v)
 		if err != nil {
 			return fmt.Errorf("sync: invalid due_date: %w", err)
 		}
 		dueDate = &t
 	}
 	var moveListID *uuid.UUID
-	if v, ok := data["list_id"]; ok && v != nil && v != "" {
-		lid, err := uuid.Parse(strVal(data, "list_id"))
+	if v := data["list_id"]; v != "" {
+		lid, err := uuid.Parse(v)
 		if err != nil {
 			return fmt.Errorf("sync: invalid list_id: %w", err)
 		}
 		moveListID = &lid
 	}
 
-	if _, ok := data["title"]; ok {
-		patch.Title = &domain.UpdateTaskTitle{Title: strVal(data, "title")}
+	if title, ok := data["title"]; ok {
+		patch.Title = &domain.UpdateTaskTitle{Title: title}
 	}
-	if _, ok := data["description"]; ok {
-		desc := strVal(data, "description")
+	if desc, ok := data["description"]; ok {
 		patch.Description = &domain.UpdateTaskDescription{Description: desc}
 	}
-	if _, ok := data["priority"]; ok && data["priority"] != nil {
-		patch.Priority = &domain.UpdateTaskPriority{Priority: domain.Priority(intVal(data, "priority"))}
+	if payload.priority != nil {
+		patch.Priority = &domain.UpdateTaskPriority{Priority: *payload.priority}
 	}
 	if _, ok := data["due_date"]; ok {
 		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
 	}
-	if _, ok := data["due_time"]; ok {
-		var dueTime *string
-		if v := data["due_time"]; v != nil && v != "" {
-			s := strVal(data, "due_time")
-			dueTime = &s
+	if dueTime, ok := data["due_time"]; ok {
+		patch.DueTime = &domain.UpdateTaskDueTime{}
+		if dueTime != "" {
+			patch.DueTime.DueTime = &dueTime
 		}
-		patch.DueTime = &domain.UpdateTaskDueTime{DueTime: dueTime}
 	}
-	if _, ok := data["recurrence_rule"]; ok {
-		rule := strVal(data, "recurrence_rule")
+	if rule, ok := data["recurrence_rule"]; ok {
 		patch.Recurrence = &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(rule)}
 	}
 	if _, moving := data["list_id"]; moving {
-		pos := strVal(data, "position")
+		pos := data["position"]
 		if pos == "" {
 			pos = strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
 		patch.Move = &domain.MoveTask{ListID: moveListID, Position: pos}
-	} else if _, ok := data["position"]; ok {
-		pos := strVal(data, "position")
-		if pos != "" {
-			patch.Reorder = &domain.ReorderTask{Position: pos}
-		}
+	} else if pos := data["position"]; pos != "" {
+		patch.Reorder = &domain.ReorderTask{Position: pos}
 	}
 	return h.cmds.UpdateTask(ctx, aggID, userID, patch)
 }
 
-func strVal(data map[string]any, key string) string {
-	if v, ok := data[key]; ok && v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
+type syncData struct {
+	text     map[string]string
+	priority *domain.Priority
 }
 
-func intVal(data map[string]any, key string) int {
-	if v, ok := data[key]; ok && v != nil {
-		switch n := v.(type) {
-		case float64:
-			return int(n) // JSON numbers are float64
-		case int:
-			return n
+// Decode each operation separately so a bad field fails just that edit.
+// Decode priority directly as an integer to avoid rounding via float64.
+func decodeSyncData(raw json.RawMessage) (syncData, error) {
+	var fields map[string]json.RawMessage
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return syncData{}, fmt.Errorf("sync: invalid operation data: %w", err)
 		}
 	}
-	return 0
+	data := syncData{text: make(map[string]string, len(fields))}
+	for key, value := range fields {
+		switch key {
+		case "priority":
+			if err := json.Unmarshal(value, &data.priority); err != nil || data.priority == nil || !data.priority.Valid() {
+				return syncData{}, fmt.Errorf("sync: invalid priority")
+			}
+			continue
+		case "due_date", "due_time", "list_id":
+			// A null clears these fields just like the legacy empty string.
+		case "title", "description", "recurrence_rule", "position", "name", "colour", "icon", "label_id", "subtask_id":
+			if string(value) == "null" {
+				return syncData{}, fmt.Errorf("sync: expected string for %s", key)
+			}
+		default:
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			return syncData{}, fmt.Errorf("sync: invalid %s: %w", key, err)
+		}
+		data.text[key] = text
+	}
+	return data, nil
 }
