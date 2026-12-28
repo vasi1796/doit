@@ -2,6 +2,7 @@ import { useCallback, useImperativeHandle, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { MarkdownEditor } from '../common/MarkdownEditor'
 import * as operations from '../../db/operations'
+import { useReturnFocus } from '../../hooks/useReturnFocus'
 import { useToast } from '../../hooks/useToast'
 import { PriorityPicker } from '../common/PriorityPicker'
 import { DatePicker } from '../common/DatePicker'
@@ -45,7 +46,7 @@ export function QuickAdd(props: QuickAddProps) {
   const [submitting, setSubmitting] = useState(false)
   const [creatingLabel, setCreatingLabel] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const returnFocus = useRef(false)
+  const { triggerRef, requestFocus } = useReturnFocus()
 
   // AnimatePresence waits for the old control to exit before mounting its
   // replacement. Focus the new control when it exists, even with reduced motion.
@@ -72,7 +73,7 @@ export function QuickAdd(props: QuickAddProps) {
 
   function cancel() {
     resetForm()
-    returnFocus.current = !initialExpanded
+    if (!initialExpanded) requestFocus()
     setExpanded(false)
     if (initialExpanded) onCreated?.()
   }
@@ -128,12 +129,7 @@ export function QuickAdd(props: QuickAddProps) {
         <motion.button
           key="collapsed"
           type="button"
-          ref={button => {
-            if (button && returnFocus.current) {
-              returnFocus.current = false
-              button.focus()
-            }
-          }}
+          ref={triggerRef}
           onClick={() => setExpanded(true)}
           className="mx-4 my-3 flex items-center gap-3 px-4 py-3 rounded-[14px] bg-bg-secondary hover:bg-bg-tertiary transition-colors text-[15px] text-text-secondary w-[calc(100%-32px)]"
           initial={{ opacity: 0, scale: 0.97 }}
@@ -181,7 +177,10 @@ export function QuickAdd(props: QuickAddProps) {
               value={title}
               onChange={e => change({ title: e.target.value })}
               onKeyDown={e => {
-                if (e.nativeEvent.isComposing) return
+                if (e.nativeEvent.isComposing) {
+                  e.stopPropagation()
+                  return
+                }
                 if (e.key === 'Escape') {
                   e.stopPropagation()
                   cancel()
