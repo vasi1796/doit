@@ -151,8 +151,7 @@ func (a *TaskAggregate) Apply(e eventstore.Event) {
 			slog.Warn("failed to unmarshal event payload", "event_type", e.EventType, "error", err)
 			return
 		}
-		listID := mp.ListID
-		a.listID = &listID
+		a.listID = mp.ListID
 		a.position = mp.Position
 	case eventstore.EventTaskReordered:
 		var p TaskReorderedPayload

@@ -1,3 +1,4 @@
+import { removeList, removeLabelLinks } from './delete-entity'
 import { db, TASK_LWW_FIELDS } from './database'
 import type { FieldHLC, SyncCursor } from './database'
 import type { Table, UpdateSpec } from 'dexie'
@@ -49,7 +50,7 @@ interface TaskCompletedPayload {
 }
 
 interface TaskMovedPayload {
-  list_id: string
+  list_id: string | null
   position: string
 }
 
@@ -184,7 +185,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
           priority: (p.priority ?? 0) as Priority,
           due_date: p.due_date ? p.due_date.split('T')[0] : undefined,
           due_time: p.due_time,
-          list_id: p.list_id,
+          list_id: p.list_id ?? undefined,
           position: p.position,
         }, TASK_LWW_FIELDS.filter((f) => !CREATE_ECHO_EXCLUDED.includes(f)))
         break
@@ -201,7 +202,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
         priority: (p.priority ?? 0) as Priority,
         due_date: p.due_date ? p.due_date.split('T')[0] : undefined,
         due_time: p.due_time,
-        list_id: p.list_id,
+        list_id: p.list_id ?? undefined,
         position: p.position,
         is_completed: false,
         is_deleted: false,
@@ -275,7 +276,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
     case 'TaskMoved': {
       const p = data as unknown as TaskMovedPayload
       await mergeTaskField(aggId, eventHLC, {
-        list_id: p.list_id,
+        list_id: p.list_id ?? undefined,
         position: p.position,
       }, ['list_id', 'position'])
       break
@@ -361,7 +362,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
     }
 
     case 'ListDeleted':
-      await db.lists.delete(aggId)
+      await removeList(aggId)
       break
 
     case 'ListReordered': {
@@ -406,7 +407,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
     }
 
     case 'LabelDeleted':
-      await db.labels.delete(aggId)
+      await removeLabelLinks(aggId)
       break
 
     case 'LabelReordered': {

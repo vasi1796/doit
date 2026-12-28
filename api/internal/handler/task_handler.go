@@ -153,7 +153,7 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ListId != nil && req.Position != nil {
 		lid, pos := *req.ListId, *req.Position
-		updates = append(updates, func() error { return h.cmds.MoveTask(ctx, taskID, userID, domain.MoveTask{ListID: lid, Position: pos}) })
+		updates = append(updates, func() error { return h.cmds.MoveTask(ctx, taskID, userID, domain.MoveTask{ListID: &lid, Position: pos}) })
 	}
 
 	for _, fn := range updates {

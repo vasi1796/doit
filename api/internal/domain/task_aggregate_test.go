@@ -327,7 +327,7 @@ func TestStateTransitions(t *testing.T) {
 				taskEvent(aggID, eventstore.EventTaskCreated, 1, TaskCreatedPayload{Title: "x"}),
 			},
 			command: func(agg *TaskAggregate) ([]eventstore.Event, error) {
-				return agg.HandleMove(MoveTask{ListID: uuid.New(), Position: "b"}, testHLC)
+				return agg.HandleMove(MoveTask{ListID: new(uuid.New()), Position: "b"}, testHLC)
 			},
 			wantEvtType: eventstore.EventTaskMoved,
 		},
@@ -338,7 +338,7 @@ func TestStateTransitions(t *testing.T) {
 				taskEvent(aggID, eventstore.EventTaskDeleted, 2, TaskDeletedPayload{DeletedAt: testNow}),
 			},
 			command: func(agg *TaskAggregate) ([]eventstore.Event, error) {
-				return agg.HandleMove(MoveTask{ListID: uuid.New(), Position: "b"}, testHLC)
+				return agg.HandleMove(MoveTask{ListID: new(uuid.New()), Position: "b"}, testHLC)
 			},
 			wantErr: ErrTaskAlreadyDeleted,
 		},

@@ -8,7 +8,7 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view'
-import { EditorState, type Range } from '@codemirror/state'
+import { EditorState, Transaction, type Range } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
@@ -109,7 +109,7 @@ export function MarkdownEditor({ value, onChange, placeholder = 'Notes', minHeig
           livePreviewPlugin,
           EditorView.contentAttributes.of({ 'aria-label': ariaLabel }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
+            if (update.docChanged && !update.transactions.some(t => t.annotation(Transaction.remote))) {
               onChangeRef.current(update.state.doc.toString())
             }
           }),
@@ -174,6 +174,7 @@ export function MarkdownEditor({ value, onChange, placeholder = 'Notes', minHeig
     const current = view.state.doc.toString()
     if (current !== value) {
       view.dispatch({
+        annotations: Transaction.remote.of(true),
         changes: { from: 0, to: current.length, insert: value },
       })
     }

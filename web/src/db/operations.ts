@@ -1,3 +1,4 @@
+import { removeList, removeLabelLinks } from './delete-entity'
 import { db, TASK_LWW_FIELDS } from './database'
 import type { FieldHLC } from './database'
 import type { Table, UpdateSpec } from 'dexie'
@@ -72,8 +73,13 @@ async function queueOp(operationType: string, aggregateId: string, hlc: { time: 
     hlcCounter: hlc.counter,
     createdAt: Date.now(),
   })
-  // Nudge the sync engine to flush soon (500ms debounce)
+}
+
+// Queue insertion and the optimistic edit must commit or roll back together.
+async function write<T>(tables: Table[], change: () => Promise<T>): Promise<T> {
+  const result = await db.transaction('rw', [...tables, db.syncQueue], change)
   getSyncEngine()?.nudge()
+  return result
 }
 
 // ---------------------------------------------------------------------------
@@ -81,76 +87,96 @@ async function queueOp(operationType: string, aggregateId: string, hlc: { time: 
 // ---------------------------------------------------------------------------
 
 export async function createTask(data: CreateTaskRequest): Promise<string> {
-  const id = uuid()
-  const { hlc, fields } = hlcFields()
+  return write([db.tasks], async () => {
+    const id = uuid()
+    const { hlc, fields } = hlcFields()
 
-  const field_hlcs = buildFieldHlcs(TASK_LWW_FIELDS, hlc)
+    const field_hlcs = buildFieldHlcs(TASK_LWW_FIELDS, hlc)
 
-  await db.tasks.put({
-    id,
-    title: data.title,
-    description: data.description,
-    priority: data.priority,
-    due_date: data.due_date,
-    due_time: data.due_time,
-    list_id: data.list_id,
-    position: data.position,
-    is_completed: false,
-    is_deleted: false,
-    created_at: new Date().toISOString(),
-    field_hlcs,
-    ...fields,
+    await db.tasks.put({
+      id,
+      title: data.title,
+      description: data.description,
+      priority: data.priority,
+      due_date: data.due_date,
+      due_time: data.due_time,
+      list_id: data.list_id,
+      position: data.position,
+      is_completed: false,
+      is_deleted: false,
+      created_at: new Date().toISOString(),
+      field_hlcs,
+      ...fields,
+    })
+
+    await queueOp(SyncOpType.CREATE_TASK, id, hlc, data)
+    return id
   })
-
-  await queueOp(SyncOpType.CREATE_TASK, id, hlc, data)
-  return id
 }
 
 export async function updateTask(id: string, data: UpdateTaskRequest): Promise<void> {
-  const { hlc, fields } = hlcFields()
-  const changedFields = Object.keys(data)
-  const newFieldHlcs = buildFieldHlcs(changedFields, hlc)
-  const field_hlcs = await mergeLocalFieldHlcs(id, newFieldHlcs)
-  await db.tasks.update(id, { ...data, ...fields, field_hlcs })
-  await queueOp(SyncOpType.UPDATE_TASK, id, hlc, data)
+  return write([db.tasks], async () => {
+    const { hlc, fields } = hlcFields()
+    const local = { ...data }
+    const payload: Record<string, unknown> = { ...data }
+    for (const key of ['list_id', 'due_date', 'due_time'] as const) {
+      if (key in data && !data[key]) {
+        local[key] = undefined
+        payload[key] = null
+      }
+    }
+    const changedFields = Object.keys(data)
+    const newFieldHlcs = buildFieldHlcs(changedFields, hlc)
+    const field_hlcs = await mergeLocalFieldHlcs(id, newFieldHlcs)
+    await db.tasks.update(id, { ...local, ...fields, field_hlcs })
+    await queueOp(SyncOpType.UPDATE_TASK, id, hlc, payload)
+  })
 }
 
 export async function completeTask(id: string): Promise<void> {
-  const { hlc, fields } = hlcFields()
-  const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_completed'], hlc))
-  await db.tasks.update(id, {
-    is_completed: true,
-    completed_at: new Date().toISOString(),
-    field_hlcs,
-    ...fields,
+  return write([db.tasks], async () => {
+    const { hlc, fields } = hlcFields()
+    const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_completed'], hlc))
+    await db.tasks.update(id, {
+      is_completed: true,
+      completed_at: new Date().toISOString(),
+      field_hlcs,
+      ...fields,
+    })
+    await queueOp(SyncOpType.COMPLETE_TASK, id, hlc)
   })
-  await queueOp(SyncOpType.COMPLETE_TASK, id, hlc)
 }
 
 export async function uncompleteTask(id: string): Promise<void> {
-  const { hlc, fields } = hlcFields()
-  const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_completed'], hlc))
-  await db.tasks.update(id, {
-    is_completed: false,
-    completed_at: undefined,
-    field_hlcs,
-    ...fields,
+  return write([db.tasks], async () => {
+    const { hlc, fields } = hlcFields()
+    const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_completed'], hlc))
+    await db.tasks.update(id, {
+      is_completed: false,
+      completed_at: undefined,
+      field_hlcs,
+      ...fields,
+    })
+    await queueOp(SyncOpType.UNCOMPLETE_TASK, id, hlc)
   })
-  await queueOp(SyncOpType.UNCOMPLETE_TASK, id, hlc)
 }
 
 export async function deleteTask(id: string): Promise<void> {
-  const { hlc, fields } = hlcFields()
-  const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_deleted'], hlc))
-  await db.tasks.update(id, { is_deleted: true, field_hlcs, ...fields })
-  await queueOp(SyncOpType.DELETE_TASK, id, hlc)
+  return write([db.tasks], async () => {
+    const { hlc, fields } = hlcFields()
+    const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_deleted'], hlc))
+    await db.tasks.update(id, { is_deleted: true, field_hlcs, ...fields })
+    await queueOp(SyncOpType.DELETE_TASK, id, hlc)
+  })
 }
 
 export async function restoreTask(id: string): Promise<void> {
-  const { hlc, fields } = hlcFields()
-  const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_deleted'], hlc))
-  await db.tasks.update(id, { is_deleted: false, field_hlcs, ...fields })
-  await queueOp(SyncOpType.RESTORE_TASK, id, hlc)
+  return write([db.tasks], async () => {
+    const { hlc, fields } = hlcFields()
+    const field_hlcs = await mergeLocalFieldHlcs(id, buildFieldHlcs(['is_deleted'], hlc))
+    await db.tasks.update(id, { is_deleted: false, field_hlcs, ...fields })
+    await queueOp(SyncOpType.RESTORE_TASK, id, hlc)
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -158,15 +184,19 @@ export async function restoreTask(id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function addLabel(taskId: string, labelId: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.taskLabels.put({ taskId, labelId })
-  await queueOp(SyncOpType.ADD_LABEL, taskId, hlc, { label_id: labelId })
+  return write([db.taskLabels], async () => {
+    const { hlc } = hlcFields()
+    await db.taskLabels.put({ taskId, labelId })
+    await queueOp(SyncOpType.ADD_LABEL, taskId, hlc, { label_id: labelId })
+  })
 }
 
 export async function removeLabel(taskId: string, labelId: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.taskLabels.where({ taskId, labelId }).delete()
-  await queueOp(SyncOpType.REMOVE_LABEL, taskId, hlc, { label_id: labelId })
+  return write([db.taskLabels], async () => {
+    const { hlc } = hlcFields()
+    await db.taskLabels.where({ taskId, labelId }).delete()
+    await queueOp(SyncOpType.REMOVE_LABEL, taskId, hlc, { label_id: labelId })
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -174,29 +204,37 @@ export async function removeLabel(taskId: string, labelId: string): Promise<void
 // ---------------------------------------------------------------------------
 
 export async function createSubtask(taskId: string, data: { title: string; position: string }): Promise<string> {
-  const id = uuid()
-  const { hlc } = hlcFields()
-  await db.subtasks.put({ id, taskId, title: data.title, is_completed: false, position: data.position })
-  await queueOp(SyncOpType.CREATE_SUBTASK, taskId, hlc, { subtask_id: id, ...data })
-  return id
+  return write([db.subtasks], async () => {
+    const id = uuid()
+    const { hlc } = hlcFields()
+    await db.subtasks.put({ id, taskId, title: data.title, is_completed: false, position: data.position })
+    await queueOp(SyncOpType.CREATE_SUBTASK, taskId, hlc, { subtask_id: id, ...data })
+    return id
+  })
 }
 
 export async function completeSubtask(taskId: string, subtaskId: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.subtasks.update(subtaskId, { is_completed: true })
-  await queueOp(SyncOpType.COMPLETE_SUBTASK, taskId, hlc, { subtask_id: subtaskId })
+  return write([db.subtasks], async () => {
+    const { hlc } = hlcFields()
+    await db.subtasks.update(subtaskId, { is_completed: true })
+    await queueOp(SyncOpType.COMPLETE_SUBTASK, taskId, hlc, { subtask_id: subtaskId })
+  })
 }
 
 export async function uncompleteSubtask(taskId: string, subtaskId: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.subtasks.update(subtaskId, { is_completed: false })
-  await queueOp(SyncOpType.UNCOMPLETE_SUBTASK, taskId, hlc, { subtask_id: subtaskId })
+  return write([db.subtasks], async () => {
+    const { hlc } = hlcFields()
+    await db.subtasks.update(subtaskId, { is_completed: false })
+    await queueOp(SyncOpType.UNCOMPLETE_SUBTASK, taskId, hlc, { subtask_id: subtaskId })
+  })
 }
 
 export async function updateSubtaskTitle(taskId: string, subtaskId: string, title: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.subtasks.update(subtaskId, { title })
-  await queueOp(SyncOpType.UPDATE_SUBTASK_TITLE, taskId, hlc, { subtask_id: subtaskId, title })
+  return write([db.subtasks], async () => {
+    const { hlc } = hlcFields()
+    await db.subtasks.update(subtaskId, { title })
+    await queueOp(SyncOpType.UPDATE_SUBTASK_TITLE, taskId, hlc, { subtask_id: subtaskId, title })
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -204,29 +242,36 @@ export async function updateSubtaskTitle(taskId: string, subtaskId: string, titl
 // ---------------------------------------------------------------------------
 
 export async function createList(data: CreateListRequest): Promise<string> {
-  const id = uuid()
-  const { hlc } = hlcFields()
-  await db.lists.put({
-    id,
-    name: data.name,
-    colour: data.colour,
-    icon: data.icon,
-    position: data.position,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+  return write([db.lists], async () => {
+    const id = uuid()
+    const { hlc } = hlcFields()
+    await db.lists.put({
+      id,
+      name: data.name,
+      colour: data.colour,
+      icon: data.icon,
+      position: data.position,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    await queueOp(SyncOpType.CREATE_LIST, id, hlc, data)
+    return id
   })
-  await queueOp(SyncOpType.CREATE_LIST, id, hlc, data)
-  return id
 }
 
 export async function deleteList(id: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.lists.delete(id)
-  await queueOp(SyncOpType.DELETE_LIST, id, hlc)
+  return write([db.lists, db.tasks], async () => {
+    const { hlc } = hlcFields()
+    await removeList(id)
+    await queueOp(SyncOpType.DELETE_LIST, id, hlc)
+  })
 }
 
 export async function updateList(id: string, data: { name?: string; colour?: string; position?: string }): Promise<void> {
-  await updateEntity(db.lists, SyncOpType.UPDATE_LIST, id, data, { updated_at: new Date().toISOString() })
+  if (!Object.keys(pickDefined(data)).length) return
+  return write([db.lists], async () => {
+    await updateEntity(db.lists, SyncOpType.UPDATE_LIST, id, data, { updated_at: new Date().toISOString() })
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -234,21 +279,28 @@ export async function updateList(id: string, data: { name?: string; colour?: str
 // ---------------------------------------------------------------------------
 
 export async function createLabel(data: CreateLabelRequest): Promise<string> {
-  const id = uuid()
-  const { hlc } = hlcFields()
-  await db.labels.put({ id, name: data.name, colour: data.colour, position: data.position })
-  await queueOp(SyncOpType.CREATE_LABEL, id, hlc, data)
-  return id
+  return write([db.labels], async () => {
+    const id = uuid()
+    const { hlc } = hlcFields()
+    await db.labels.put({ id, name: data.name, colour: data.colour, position: data.position })
+    await queueOp(SyncOpType.CREATE_LABEL, id, hlc, data)
+    return id
+  })
 }
 
 export async function deleteLabel(id: string): Promise<void> {
-  const { hlc } = hlcFields()
-  await db.labels.delete(id)
-  await queueOp(SyncOpType.DELETE_LABEL, id, hlc)
+  return write([db.labels, db.taskLabels], async () => {
+    const { hlc } = hlcFields()
+    await removeLabelLinks(id)
+    await queueOp(SyncOpType.DELETE_LABEL, id, hlc)
+  })
 }
 
 export async function updateLabel(id: string, data: { name?: string; colour?: string; position?: string }): Promise<void> {
-  await updateEntity(db.labels, SyncOpType.UPDATE_LABEL, id, data)
+  if (!Object.keys(pickDefined(data)).length) return
+  return write([db.labels], async () => {
+    await updateEntity(db.labels, SyncOpType.UPDATE_LABEL, id, data)
+  })
 }
 
 /** Shared optimistic-write path for list/label edits: write only the
@@ -266,7 +318,6 @@ async function updateEntity<T extends { field_hlcs?: FieldHLC }>(
   }
   const changed = pickDefined(data)
   const fieldNames = Object.keys(changed)
-  if (fieldNames.length === 0) return
 
   const { hlc } = hlcFields()
   const field_hlcs = { ...entity.field_hlcs, ...buildFieldHlcs(fieldNames, hlc) }
