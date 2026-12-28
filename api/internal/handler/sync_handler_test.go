@@ -667,6 +667,16 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 			wantCalls: []string{"MoveTask"},
 		},
 		{
+			name:      "legacy empty strings clear date, time and list",
+			data:      map[string]any{"due_date": "", "due_time": "", "list_id": ""},
+			wantCalls: []string{"UpdateTaskDueDate", "UpdateTaskDueTime", "MoveTask"},
+		},
+		{
+			name:      "null list moves task to Inbox",
+			data:      map[string]any{"list_id": nil},
+			wantCalls: []string{"MoveTask"},
+		},
+		{
 			name:      "clearing due_date with null value",
 			data:      map[string]any{"due_date": nil},
 			wantCalls: []string{"UpdateTaskDueDate"},

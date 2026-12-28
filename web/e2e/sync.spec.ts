@@ -171,3 +171,32 @@ test('the launch mark animates only during a cold start and respects reduced mot
   await expect(page.getByText('Your inbox is clear')).toBeVisible()
   await expect(mark).toHaveCount(0)
 })
+
+test('closing notes immediately saves the draft and a failed enqueue rolls back completion', async ({ page }) => {
+  await mockApiEmpty(page)
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
+    id: 'draft', title: 'Draft', position: 'a', priority: 0, is_completed: false, is_deleted: false,
+    created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
+  }] }))
+  await page.goto('/inbox')
+  const row = page.getByTestId('task-row')
+  await row.click()
+  const notes = page.getByRole('textbox', { name: 'Notes' })
+  await notes.click()
+  await page.keyboard.insertText('Keep this note')
+  await page.keyboard.press('Escape')
+  await expect(notes).toHaveCount(0)
+  await expect(row).toContainText('Keep this note')
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add = function (value, key) {
+      if (this.name === 'syncQueue') throw new DOMException('Queue full', 'QuotaExceededError')
+      return original.call(this, value, key)
+    }
+  })
+  const complete = row.getByRole('button', { name: 'Mark complete' })
+  await complete.click()
+  await expect(page.getByText(/Queue full/)).toBeVisible()
+  await expect(complete).toBeVisible()
+})

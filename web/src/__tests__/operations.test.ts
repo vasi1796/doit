@@ -24,6 +24,7 @@ vi.mock('../db/database', async (importOriginal) => {
   return {
     TASK_LWW_FIELDS,
     db: {
+      transaction: (_mode: string, _tables: unknown[], run: () => Promise<unknown>) => run(),
       tasks: makeTable(tasks),
       labels: makeTable(labels),
       syncQueue: {
@@ -107,4 +108,12 @@ describe('operations — optimistic writes and sync queueing', () => {
     expect(queued).toHaveLength(0)
     expect(nudge).not.toHaveBeenCalled()
   })
+})
+
+it('queues explicit clears for optional task properties', async () => {
+  queued.length = 0
+  tasks.set('t', { id: 't', list_id: 'list', due_date: '2026-01-02', due_time: '12:30' })
+  await operations.updateTask('t', { list_id: '', due_date: '', due_time: '' })
+  expect(JSON.parse(String(queued[0].data))).toEqual({ list_id: null, due_date: null, due_time: null })
+  expect(tasks.get('t')).toMatchObject({ list_id: undefined, due_date: undefined, due_time: undefined })
 })

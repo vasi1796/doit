@@ -203,18 +203,18 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		if v, ok := data["description"]; ok && v != nil {
 			cmd.Description = strVal(data, "description")
 		}
-		if v, ok := data["due_date"]; ok && v != nil {
+		if v, ok := data["due_date"]; ok && v != nil && v != "" {
 			t, err := time.Parse("2006-01-02", strVal(data, "due_date"))
 			if err != nil {
 				return fmt.Errorf("sync: invalid due_date: %w", err)
 			}
 			cmd.DueDate = &t
 		}
-		if v, ok := data["due_time"]; ok && v != nil {
+		if v, ok := data["due_time"]; ok && v != nil && v != "" {
 			s := strVal(data, "due_time")
 			cmd.DueTime = &s
 		}
-		if v, ok := data["list_id"]; ok && v != nil {
+		if v, ok := data["list_id"]; ok && v != nil && v != "" {
 			id, err := uuid.Parse(strVal(data, "list_id"))
 			if err != nil {
 				return fmt.Errorf("sync: invalid list_id: %w", err)
@@ -359,7 +359,7 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 	// a separate command, so failing midway would leave the op half-applied and
 	// the client's retries would replay the earlier fields at fresh HLCs.
 	var dueDate *time.Time
-	if _, ok := data["due_date"]; ok && data["due_date"] != nil {
+	if v, ok := data["due_date"]; ok && v != nil && v != "" {
 		t, err := time.Parse("2006-01-02", strVal(data, "due_date"))
 		if err != nil {
 			return fmt.Errorf("sync: invalid due_date: %w", err)
@@ -367,7 +367,7 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 		dueDate = &t
 	}
 	var moveListID *uuid.UUID
-	if v, ok := data["list_id"]; ok && v != nil {
+	if v, ok := data["list_id"]; ok && v != nil && v != "" {
 		lid, err := uuid.Parse(strVal(data, "list_id"))
 		if err != nil {
 			return fmt.Errorf("sync: invalid list_id: %w", err)
@@ -401,7 +401,7 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 	}
 	if _, ok := data["due_time"]; ok {
 		var dueTime *string
-		if data["due_time"] != nil {
+		if v := data["due_time"]; v != nil && v != "" {
 			s := strVal(data, "due_time")
 			dueTime = &s
 		}
@@ -415,12 +415,12 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 			return err
 		}
 	}
-	if moveListID != nil {
+	if _, moving := data["list_id"]; moving {
 		pos := strVal(data, "position")
 		if pos == "" {
 			pos = strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
-		if err := h.cmds.MoveTask(ctx, aggID, userID, domain.MoveTask{ListID: *moveListID, Position: pos}); err != nil {
+		if err := h.cmds.MoveTask(ctx, aggID, userID, domain.MoveTask{ListID: moveListID, Position: pos}); err != nil {
 			return err
 		}
 	} else if _, ok := data["position"]; ok {

@@ -27,8 +27,8 @@ type TaskDeletedPayload struct {
 }
 
 type TaskMovedPayload struct {
-	ListID   uuid.UUID `json:"list_id"`
-	Position string    `json:"position"`
+	ListID   *uuid.UUID `json:"list_id"`
+	Position string     `json:"position"`
 }
 
 type TaskReorderedPayload struct {

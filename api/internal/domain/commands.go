@@ -35,7 +35,7 @@ type DeleteTask struct {
 type RestoreTask struct{}
 
 type MoveTask struct {
-	ListID   uuid.UUID
+	ListID   *uuid.UUID
 	Position string
 }
 

@@ -44,23 +44,27 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
     return () => window.removeEventListener('keydown', handleKey)
   }, [onClose])
 
-  const descTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const resolvedTaskId = task?.id
-  const saveDescription = useCallback((val: string) => {
-    if (descTimerRef.current) clearTimeout(descTimerRef.current)
-    descTimerRef.current = setTimeout(() => {
-      if (resolvedTaskId) {
-        operations.updateTask(resolvedTaskId, { description: val }).catch((err) => {
+  const pending = useRef<{ timer: ReturnType<typeof setTimeout>; save: () => void } | null>(null)
+  const flushDescription = useCallback(() => {
+    if (!pending.current) return
+    clearTimeout(pending.current.timer)
+    pending.current.save()
+    pending.current = null
+  }, [])
+
+  const saveDescription = useCallback((description: string) => {
+    if (pending.current) clearTimeout(pending.current.timer)
+    pending.current = {
+      timer: setTimeout(flushDescription, 500),
+      save: () => {
+        operations.updateTask(taskId, { description }).catch((err) => {
           toast(err instanceof Error ? err.message : 'Failed to save description', 'error')
         })
-      }
-    }, 500)
-  }, [resolvedTaskId, toast])
+      },
+    }
+  }, [taskId, toast, flushDescription])
 
-  // Clear debounce timer on unmount
-  useEffect(() => () => {
-    if (descTimerRef.current) clearTimeout(descTimerRef.current)
-  }, [])
+  useEffect(() => flushDescription, [taskId, flushDescription])
 
   if (loading || !task) {
     if (variant === 'panel') {
@@ -185,6 +189,7 @@ export function TaskDetail({ taskId, lists, onClose, variant = 'modal' }: TaskDe
 
       <div className="border border-separator rounded-[10px] p-3 mb-4 focus-within:border-accent transition-colors bg-bg">
         <MarkdownEditor
+          key={task.id}
           value={task.description || ''}
           onChange={saveDescription}
           placeholder="Add notes…"
