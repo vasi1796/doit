@@ -314,3 +314,43 @@ func TestLoadByUserSince(t *testing.T) {
 		})
 	}
 }
+
+func TestUserPagesKeepLegacyTies(t *testing.T) {
+	store := setupTest(t)
+	ctx := context.Background()
+	user := uuid.New()
+	base := time.UnixMilli(1000)
+	for i, offset := range []time.Duration{0, 0, 1, 2, 1000, 2000} {
+		_, err := store.Pool().Exec(ctx, `INSERT INTO events (id,aggregate_id,aggregate_type,event_type,user_id,data,timestamp,counter,version)
+ VALUES ($1,$2,'task','TaskCreated',$3,'{}',$4,0,$5)`, uuid.New(), uuid.New(), user, base.Add(offset*time.Microsecond), i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, limit := range []int{1, 2, 3, 6, 0} {
+		since := time.UnixMilli(0)
+		counter, total := 0, 0
+		for {
+			events, more, err := store.LoadUserPage(ctx, user, since, counter, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events {
+				total++
+				if event.Version != total {
+					t.Fatalf("page size %d: got event %d, want %d", limit, event.Version, total)
+				}
+				since, counter = eventstore.SyncPosition(event.Timestamp, event.Counter)
+			}
+			if !more {
+				break
+			}
+			if len(events) == 0 {
+				t.Fatal("empty page with more events")
+			}
+		}
+		if total != 6 {
+			t.Fatalf("limit %d: got %d events", limit, total)
+		}
+	}
+}

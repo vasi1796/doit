@@ -16,9 +16,17 @@ test('a pull shows only the final state of a task', async ({ page }) => {
     data: { title: i === 59 ? 'Final title' : 'Intermediate title', position: 'a' },
     timestamp: new Date(1000 + i).toISOString(), counter: 0, version: i + 1,
   }))
-  await page.route('**/api/v1/sync', route => route.fulfill({
-    json: { events, cursor: { hlc_time: 1059, hlc_counter: 0 } },
-  }))
+  const offsets: number[] = []
+  await page.route('**/api/v1/sync', route => {
+    const { cursor, limit } = route.request().postDataJSON()
+    expect(limit).toBeGreaterThan(0)
+    offsets.push(cursor.hlc_time)
+    const start = cursor.hlc_time === 0 ? 0 : cursor.hlc_time - 999
+    const pageEvents = events.slice(start, start + 20)
+    return route.fulfill({ json: {
+      events: pageEvents, cursor: { hlc_time: start + 1019, hlc_counter: 0 }, more: start < 40,
+    } })
+  })
   await page.addInitScript(() => {
     new MutationObserver(() => {
       if (document.querySelector('main')?.textContent?.includes('Intermediate title')) {
@@ -28,6 +36,7 @@ test('a pull shows only the final state of a task', async ({ page }) => {
   })
   await page.goto('/inbox')
   await expect(page.getByText('Final title')).toBeVisible()
+  expect(offsets.slice(0, 3)).toEqual([0, 1019, 1039])
   await expect(page.locator('html')).not.toHaveAttribute('data-intermediate', 'visible')
 })
 
@@ -125,7 +134,10 @@ test('a failed batch rolls back before the next pull retries it', async ({ page 
   let retry = false
   await page.route('**/api/v1/sync', route => {
     const { cursor } = route.request().postDataJSON()
-    const events = cursor.hlc_time === 0 ? [create, {
+    if (cursor.hlc_time === 0) {
+      return route.fulfill({ json: { events: [create], more: true, cursor: { hlc_time: 1000, hlc_counter: 0 } } })
+    }
+    const events = cursor.hlc_counter === 0 ? [{
       ...create, id: 'rename', event_type: 'TaskTitleUpdated', counter: 1,
       data: retry ? { title: 'Recovered task' } : null,
     }] : []

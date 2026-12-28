@@ -34,8 +34,11 @@ FROM events WHERE aggregate_id = $1 ORDER BY version ASC`
 const loadByAggregateFromVersionSQL = `SELECT id, aggregate_id, aggregate_type, event_type, user_id, data, timestamp, counter, version
 FROM events WHERE aggregate_id = $1 AND version >= $2 ORDER BY version ASC`
 
-const loadByUserSinceSQL = `SELECT id, aggregate_id, aggregate_type, event_type, user_id, data, timestamp, counter, version
-FROM events WHERE user_id = $1 AND (timestamp > $2 OR (timestamp = $2 AND counter > $3)) ORDER BY timestamp ASC, counter ASC, version ASC`
+const userEventsSQL = `SELECT id, aggregate_id, aggregate_type, event_type, user_id, data, timestamp, counter, version
+FROM events WHERE user_id = $1 AND (timestamp, counter) > ($2, $3)`
+
+const eventOrder = ` ORDER BY timestamp, counter, version, id`
+const loadByUserSinceSQL = userEventsSQL + eventOrder
 
 // Store provides append and query operations on the event store.
 type Store struct {
@@ -228,6 +231,52 @@ func (s *Store) LoadByUserSince(ctx context.Context, userID uuid.UUID, since tim
 	}
 	defer rows.Close()
 	return scanEvents(rows)
+}
+
+// LoadUserPage fetches one lookahead row. Never split a group sharing a
+// wire cursor, including legacy microsecond timestamps in the same millisecond.
+func (s *Store) LoadUserPage(ctx context.Context, userID uuid.UUID, since time.Time, counter, limit int) ([]Event, bool, error) {
+	if limit <= 0 {
+		events, err := s.LoadByUserSince(ctx, userID, since, counter)
+		return events, false, err
+	}
+	rows, err := s.pool.Query(ctx, loadByUserSinceSQL+` LIMIT $4`, userID, since, counter, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("querying user page: %w", err)
+	}
+	events, err := scanEvents(rows)
+	rows.Close()
+	if err != nil || len(events) <= limit {
+		return events, false, err
+	}
+	end, n := SyncPosition(events[limit].Timestamp, events[limit].Counter)
+	for limit > 0 {
+		last := events[limit-1]
+		stamp, c := SyncPosition(last.Timestamp, last.Counter)
+		if !stamp.Equal(end) || c != n {
+			break
+		}
+		limit--
+	}
+	if limit > 0 {
+		return events[:limit], true, nil
+	}
+	// An unusually large legacy tie can exceed the requested page size.
+	rows, err = s.pool.Query(ctx, userEventsSQL+` AND (timestamp,counter)<=($4,$5)`+eventOrder, userID, since, counter, end, n)
+	if err != nil {
+		return nil, false, fmt.Errorf("querying tied events: %w", err)
+	}
+	defer rows.Close()
+	events, err = scanEvents(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	var more bool
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE user_id=$1 AND (timestamp,counter)>($2,$3))`, userID, end, n).Scan(&more)
+	if err != nil {
+		return nil, false, fmt.Errorf("checking next page: %w", err)
+	}
+	return events, more, nil
 }
 
 const loadAllBatchedSQL = `SELECT id, aggregate_id, aggregate_type, event_type, user_id, data, timestamp, counter, version
