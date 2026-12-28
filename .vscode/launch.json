@@ -31,10 +31,7 @@
       "request": "launch",
       "mode": "test",
       "program": "${workspaceFolder}/api/internal/eventstore",
-      "buildFlags": "-tags=integration",
-      "env": {
-        "TEST_DATABASE_URL": "postgres://doit:changeme@localhost:5432/doit?sslmode=disable"
-      }
+      "buildFlags": "-tags=integration"
     }
   ]
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -15,15 +14,13 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/vasi1796/doit/internal/eventstore"
+	"github.com/vasi1796/doit/internal/testenv"
 )
 
 func setupTest(t *testing.T) *eventstore.Store {
 	t.Helper()
 
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://doit:changeme@localhost:5432/doit?sslmode=disable"
-	}
+	dbURL := testenv.Require(t, "TEST_DATABASE_URL")
 
 	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {

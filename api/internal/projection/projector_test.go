@@ -5,7 +5,6 @@ package projection_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/vasi1796/doit/internal/domain"
 	"github.com/vasi1796/doit/internal/eventstore"
 	"github.com/vasi1796/doit/internal/projection"
+	"github.com/vasi1796/doit/internal/testenv"
 )
 
 var testUserID uuid.UUID
@@ -23,10 +23,7 @@ var testUserID uuid.UUID
 func setupTest(t *testing.T) (*projection.Projector, *pgxpool.Pool) {
 	t.Helper()
 
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://doit:changeme@localhost:5432/doit?sslmode=disable"
-	}
+	dbURL := testenv.Require(t, "TEST_DATABASE_URL")
 
 	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {
