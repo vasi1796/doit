@@ -21,7 +21,7 @@ interface DatePickerProps {
 }
 
 export function DatePicker({ value, onChange, onClear }: DatePickerProps) {
-  const { open, pos, triggerRef, toggle, close } = usePopover({ contentWidth: 280, contentHeight: 340 })
+  const { open, pos, triggerRef, toggle, close } = usePopover({ contentWidth: 344, contentHeight: 444 })
 
   const today = new Date()
   today.setHours(0, 0, 0, 0)
@@ -84,27 +84,27 @@ export function DatePicker({ value, onChange, onClear }: DatePickerProps) {
       />
 
       {open && (
-        <Popover pos={pos} label="Choose date" onClose={close} className="p-3 w-[270px]">
+        <Popover pos={pos} label="Choose date" onClose={close} className="p-3 w-[336px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto">
             {/* Quick shortcuts */}
             <div className="flex gap-1.5 mb-3">
               <button
                 type="button"
                 onClick={() => { onChange(todayStr); close() }}
-                className="flex-1 py-1.5 text-[12px] font-medium rounded-[8px] bg-accent-light text-accent hover:bg-accent-medium transition-colors"
+                className="flex-1 min-h-11 py-1.5 text-[12px] font-medium rounded-[8px] bg-accent-light text-accent hover:bg-accent-medium transition-colors"
               >
                 Today
               </button>
               <button
                 type="button"
                 onClick={() => { onChange(toDateStr(tomorrow)); close() }}
-                className="flex-1 py-1.5 text-[12px] font-medium rounded-[8px] bg-bg-secondary text-text-primary hover:bg-bg-tertiary transition-colors"
+                className="flex-1 min-h-11 py-1.5 text-[12px] font-medium rounded-[8px] bg-bg-secondary text-text-primary hover:bg-bg-tertiary transition-colors"
               >
                 Tomorrow
               </button>
               <button
                 type="button"
                 onClick={() => { onChange(toDateStr(nextWeek)); close() }}
-                className="flex-1 py-1.5 text-[12px] font-medium rounded-[8px] bg-bg-secondary text-text-primary hover:bg-bg-tertiary transition-colors"
+                className="flex-1 min-h-11 py-1.5 text-[12px] font-medium rounded-[8px] bg-bg-secondary text-text-primary hover:bg-bg-tertiary transition-colors"
               >
                 Next week
               </button>
@@ -112,7 +112,7 @@ export function DatePicker({ value, onChange, onClear }: DatePickerProps) {
 
             {/* Month navigation */}
             <div className="flex items-center justify-between mb-2">
-              <button type="button" onClick={prevMonth} className="p-1 hover:bg-bg-secondary rounded-[8px] text-text-primary" aria-label="Previous month">
+              <button type="button" onClick={prevMonth} className="grid size-11 place-items-center hover:bg-bg-secondary rounded-[8px] text-text-primary" aria-label="Previous month">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                   <path d="m15 18-6-6 6-6" />
                 </svg>
@@ -120,7 +120,7 @@ export function DatePicker({ value, onChange, onClear }: DatePickerProps) {
               <span className="text-[13px] font-semibold text-text-primary">
                 {MONTHS[viewMonth]} {viewYear}
               </span>
-              <button type="button" onClick={nextMonth} className="p-1 hover:bg-bg-secondary rounded-[8px] text-text-primary" aria-label="Next month">
+              <button type="button" onClick={nextMonth} className="grid size-11 place-items-center hover:bg-bg-secondary rounded-[8px] text-text-primary" aria-label="Next month">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                   <path d="m9 18 6-6-6-6" />
                 </svg>
@@ -153,9 +153,9 @@ export function DatePicker({ value, onChange, onClear }: DatePickerProps) {
                     key={day}
                     type="button"
                     onClick={() => selectDate(day)}
-                    className={`py-1.5 text-[13px] rounded-[8px] transition-colors ${
+                    className={`min-h-11 py-1.5 text-[13px] rounded-[8px] transition-colors ${
                       isSelected
-                        ? 'bg-accent text-white font-semibold'
+                        ? 'bg-accent text-bg font-semibold'
                         : isToday
                           ? 'bg-accent-light text-accent font-semibold'
                           : isPast

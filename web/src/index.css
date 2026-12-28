@@ -9,8 +9,8 @@
    ============================================================ */
 @theme {
   /* ---- Brand accent ---- */
-  --color-accent: #3478F6;
-  --color-accent-hover: #2563EB;
+  --color-accent: #205CC6;
+  --color-accent-hover: #184CA6;
   --color-accent-light: rgba(52, 120, 246, 0.10);
   --color-accent-medium: rgba(52, 120, 246, 0.18);
 
@@ -27,7 +27,7 @@
   --color-gray: #8E8E93;
 
   /* ---- Semantic status ---- */
-  --color-danger: #FF453A;
+  --color-danger: #BB2726;
   --color-success: #30D158;
   --color-warning: #FF9F0A;
 
@@ -39,9 +39,9 @@
 
   /* ---- Text ---- */
   --color-text-primary: #1C1C1E;
-  --color-text-secondary: #636366;
-  --color-text-tertiary: #AEAEB2;
-  --color-text-quaternary: #C7C7CC;
+  --color-text-secondary: #515158;
+  --color-text-tertiary: #64646C;
+  --color-text-quaternary: #676770;
   --color-text-note: #3C3C43; /* legacy — MarkdownEditor only */
 
   /* ---- Borders & separators ---- */
@@ -124,7 +124,7 @@
    ============================================================ */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    --color-accent: #4A9EFF;
+    --color-accent: #74B6FF;
     --color-accent-hover: #6BB3FF;
     --color-accent-light: rgba(74, 158, 255, 0.12);
     --color-accent-medium: rgba(74, 158, 255, 0.20);
@@ -146,15 +146,15 @@
     --color-bg-elevated: #2C2C2E;
 
     --color-text-primary: #F5F5F7;
-    --color-text-secondary: #98989D;
-    --color-text-tertiary: #636366;
-    --color-text-quaternary: #48484A;
+    --color-text-secondary: #C2C2CA;
+    --color-text-tertiary: #B4B4BD;
+    --color-text-quaternary: #ABABB4;
     --color-text-note: #EBEBF0;
 
     --color-separator: rgba(84, 84, 88, 0.65);
     --color-separator-opaque: #48484A;
 
-    --color-danger: #FF6961;
+    --color-danger: #FF918B;
     --color-success: #4ADE80;
     --color-warning: #FFB340;
 
@@ -176,7 +176,7 @@
 }
 
 [data-theme="dark"] {
-  --color-accent: #4A9EFF;
+  --color-accent: #74B6FF;
   --color-accent-hover: #6BB3FF;
   --color-accent-light: rgba(74, 158, 255, 0.12);
   --color-accent-medium: rgba(74, 158, 255, 0.20);
@@ -198,15 +198,15 @@
   --color-bg-elevated: #2C2C2E;
 
   --color-text-primary: #F5F5F7;
-  --color-text-secondary: #98989D;
-  --color-text-tertiary: #636366;
-  --color-text-quaternary: #48484A;
+  --color-text-secondary: #C2C2CA;
+  --color-text-tertiary: #B4B4BD;
+  --color-text-quaternary: #ABABB4;
   --color-text-note: #EBEBF0;
 
   --color-separator: rgba(84, 84, 88, 0.65);
   --color-separator-opaque: #48484A;
 
-  --color-danger: #FF6961;
+  --color-danger: #FF918B;
   --color-success: #4ADE80;
   --color-warning: #FFB340;
 

@@ -1,8 +1,8 @@
+import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../components/layout/AppLayout'
 import { TaskList } from '../components/tasks/TaskList'
 import { COLORS } from '../constants'
-import { todayStr } from '../utils/date'
 import type { Task } from '../api/types'
 
 interface Quadrant {
@@ -19,8 +19,7 @@ const QUADRANTS: Quadrant[] = [
   { key: 'eliminate', title: 'Eliminate', subtitle: 'Not Important & Not Urgent', color: COLORS.gray },
 ]
 
-function classifyTasks(tasks: Task[]): Record<string, Task[]> {
-  const today = todayStr()
+function classifyTasks(tasks: Task[], today: string): Record<string, Task[]> {
   const result: Record<string, Task[]> = { do: [], schedule: [], delegate: [], eliminate: [] }
 
   for (const task of tasks) {
@@ -38,9 +37,9 @@ function classifyTasks(tasks: Task[]): Record<string, Task[]> {
 
 export function EisenhowerPage() {
   const { tasks, loading } = useTasks({ completed: false })
-  const { selectTask } = useLayoutContext()
+  const { selectTask, today } = useLayoutContext()
 
-  const classified = classifyTasks(tasks)
+  const classified = classifyTasks(tasks, today)
 
   return (
     <div className="flex flex-col h-full">
@@ -59,7 +58,7 @@ export function EisenhowerPage() {
             className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 py-1 rounded-full"
             style={{
               backgroundColor: q.color + '1A',
-              color: q.color,
+              color: 'var(--color-text-primary)',
             }}
           >
             <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: q.color }} />
@@ -69,7 +68,7 @@ export function EisenhowerPage() {
       </div>
 
       {loading ? (
-        <div className="px-4 py-8 text-center text-text-tertiary text-sm">Loading…</div>
+        <TaskLoadingIndicator />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 px-4 pb-4 flex-1 min-h-0">
           {QUADRANTS.map((q) => (
@@ -80,12 +79,12 @@ export function EisenhowerPage() {
               >
                 <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: q.color }} />
                 <div className="min-w-0">
-                  <h2 className="text-[14px] font-semibold" style={{ color: q.color }}>{q.title}</h2>
+                  <h2 className="text-[14px] font-semibold">{q.title}</h2>
                   <p className="text-[11px] text-text-tertiary">{q.subtitle}</p>
                 </div>
                 <span
                   className="ml-auto text-[11px] font-semibold shrink-0 min-w-[20px] h-5 px-1.5 rounded-full flex items-center justify-center"
-                  style={{ backgroundColor: q.color + '1F', color: q.color }}
+                  style={{ backgroundColor: q.color + '1F' }}
                 >
                   {classified[q.key].length}
                 </span>

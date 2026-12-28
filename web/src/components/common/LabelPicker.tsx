@@ -48,7 +48,7 @@ export function LabelPicker({ allLabels, attachedIds, taskId }: LabelPickerProps
           key={label.id}
           type="button"
           onClick={() => handleToggle(label)}
-          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-bg-secondary transition-colors min-h-[36px] text-text-primary"
+          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-bg-secondary transition-colors min-h-11 min-w-11 text-text-primary"
         >
           <span
             className="w-3 h-3 rounded-full shrink-0"
@@ -81,7 +81,7 @@ export function LabelPicker({ allLabels, attachedIds, taskId }: LabelPickerProps
         <button
           type="button"
           onClick={() => setCreating(true)}
-          className="w-full text-left px-2 py-1.5 text-sm text-accent hover:bg-accent-light rounded-[10px] min-h-[36px] transition-colors"
+          className="w-full text-left px-2 py-1.5 text-sm text-accent hover:bg-accent-light rounded-[10px] min-h-11 min-w-11 transition-colors"
         >
           + Create label
         </button>

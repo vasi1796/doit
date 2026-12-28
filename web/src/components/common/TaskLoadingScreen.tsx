@@ -13,15 +13,32 @@ export function TaskLoadingScreen() {
           aria-hidden="true"
           className="loading-mark relative grid size-20 place-items-center rounded-[22px] bg-linear-to-br from-accent to-accent-hover text-white shadow-fab"
         >
-          <svg width="50" height="50" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="24" cy="24" r="20" opacity="0.25" />
-            <circle className="loading-ring" cx="24" cy="24" r="20" transform="rotate(-90 24 24)" pathLength="1" />
-            <path className="loading-tick" d="M15 24l6 6 12-13" pathLength="1" />
-          </svg>
+          <LoadingGlyph size={50} />
         </div>
         <h1 className="mt-5 text-[32px] font-bold tracking-tight">DoIt</h1>
         <p role="status" className="mt-1 text-[15px] text-text-secondary">Loading tasks…</p>
       </div>
     </motion.div>
+  )
+}
+
+function LoadingGlyph({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="24" cy="24" r="20" opacity="0.25" />
+      <circle className="loading-ring" cx="24" cy="24" r="20" transform="rotate(-90 24 24)" pathLength="1" />
+      <path className="loading-tick" d="M15 24l6 6 12-13" pathLength="1" />
+    </svg>
+  )
+}
+
+export function TaskLoadingIndicator({ label = 'Loading tasks…' }: { label?: string }) {
+  return (
+    <div role="status" className="flex items-center justify-center gap-3 px-4 py-8 text-sm text-text-secondary">
+      <span aria-hidden="true" className="text-accent [--cycle:2s]">
+        <LoadingGlyph size={26} />
+      </span>
+      {label}
+    </div>
   )
 }
