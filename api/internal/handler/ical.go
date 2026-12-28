@@ -53,7 +53,7 @@ func (h *ICalHandler) ServeCalendar(w http.ResponseWriter, r *http.Request) {
 
 	// Query tasks with due dates that are not deleted and not completed
 	rows, err := h.pool.Query(r.Context(),
-		`SELECT id, title, description, due_date, due_time, recurrence_rule, updated_at
+		`SELECT id, title, description, due_date, to_char(due_time, 'HH24:MI'), recurrence_rule, updated_at
 		 FROM tasks
 		 WHERE user_id = $1 AND is_deleted = false AND is_completed = false AND due_date IS NOT NULL`,
 		userID,
@@ -69,7 +69,7 @@ func (h *ICalHandler) ServeCalendar(w http.ResponseWriter, r *http.Request) {
 		ID             uuid.UUID
 		Title          string
 		Description    sql.NullString
-		DueDate        string
+		DueDate        time.Time
 		DueTime        sql.NullString
 		RecurrenceRule sql.NullString
 		UpdatedAt      time.Time
@@ -104,39 +104,26 @@ func (h *ICalHandler) ServeCalendar(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("X-WR-CALNAME:DoIt Tasks\r\n")
 
 	for _, t := range tasks {
-		b.WriteString("BEGIN:VEVENT\r\n")
-		b.WriteString(fmt.Sprintf("UID:%s@doit\r\n", t.ID.String()))
-		b.WriteString(fmt.Sprintf("SUMMARY:%s\r\n", escapeICalText(t.Title)))
-
-		if t.Description.Valid && t.Description.String != "" {
-			b.WriteString(fmt.Sprintf("DESCRIPTION:%s\r\n", escapeICalText(t.Description.String)))
-		}
-
-		// DTSTART: date-only or date+time
-		if t.DueTime.Valid && t.DueTime.String != "" {
-			// Parse date and time
-			dtStart, err := parseDateAndTime(t.DueDate, t.DueTime.String)
-			if err == nil {
-				b.WriteString(fmt.Sprintf("DTSTART:%s\r\n", dtStart.UTC().Format("20060102T150405Z")))
-			} else {
-				// Fallback to date-only
-				b.WriteString(fmt.Sprintf("DTSTART;VALUE=DATE:%s\r\n", formatICalDate(t.DueDate)))
+		for i, series := range calendarSeries(t.DueDate, t.RecurrenceRule.String) {
+			uid := t.ID.String()
+			if i > 0 {
+				uid += "-" + series.start.Format("20060102")
 			}
-		} else {
-			b.WriteString(fmt.Sprintf("DTSTART;VALUE=DATE:%s\r\n", formatICalDate(t.DueDate)))
-		}
-
-		b.WriteString(fmt.Sprintf("LAST-MODIFIED:%s\r\n", t.UpdatedAt.UTC().Format("20060102T150405Z")))
-
-		// RRULE if recurrence is set
-		if t.RecurrenceRule.Valid && t.RecurrenceRule.String != "" {
-			rrule := mapRecurrenceToRRule(t.RecurrenceRule.String)
-			if rrule != "" {
-				b.WriteString(fmt.Sprintf("RRULE:%s\r\n", rrule))
+			b.WriteString("BEGIN:VEVENT\r\n")
+			fmt.Fprintf(&b, "UID:%s@doit\r\n", uid)
+			fmt.Fprintf(&b, "SUMMARY:%s\r\n", escapeICalText(t.Title))
+			if t.Description.Valid && t.Description.String != "" {
+				fmt.Fprintf(&b, "DESCRIPTION:%s\r\n", escapeICalText(t.Description.String))
 			}
-		}
 
-		b.WriteString("END:VEVENT\r\n")
+			b.WriteString(calendarStart(series.start, t.DueTime))
+			stamp := t.UpdatedAt.UTC().Format("20060102T150405Z")
+			fmt.Fprintf(&b, "DTSTAMP:%s\r\nLAST-MODIFIED:%s\r\n", stamp, stamp)
+			if series.rule != "" {
+				fmt.Fprintf(&b, "RRULE:%s\r\n", series.rule)
+			}
+			b.WriteString("END:VEVENT\r\n")
+		}
 	}
 
 	b.WriteString("END:VCALENDAR\r\n")
@@ -266,6 +253,41 @@ func parseDateAndTime(dateStr, timeStr string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("parsing date+time: %w", err)
 	}
 	return t, nil
+}
+
+func calendarStart(date time.Time, clock sql.NullString) string {
+	day := date.Format(time.DateOnly)
+	if clock.Valid {
+		if start, err := parseDateAndTime(day, clock.String); err == nil {
+			return "DTSTART:" + start.UTC().Format("20060102T150405Z") + "\r\n"
+		}
+	}
+	return "DTSTART;VALUE=DATE:" + formatICalDate(day) + "\r\n"
+}
+
+type icalSeries struct {
+	start time.Time
+	rule  string
+}
+
+// RFC 5545 skips invalid dates. End the current monthly series just before
+// a shorter month and start another on its last day. The day can only
+// decrease (31, 30, 29, 28), so at most four series cover the full schedule.
+func calendarSeries(start time.Time, recurrence string) []icalSeries {
+	rule := mapRecurrenceToRRule(recurrence)
+	var series []icalSeries
+	for rule == "FREQ=MONTHLY" && start.Day() > 28 {
+		for count := 1; ; count++ {
+			last := time.Date(start.Year(), start.Month()+time.Month(count)+1, 0, 0, 0, 0, 0, start.Location())
+			if last.Day() >= start.Day() {
+				continue
+			}
+			series = append(series, icalSeries{start, fmt.Sprintf("%s;COUNT=%d", rule, count)})
+			start = last
+			break
+		}
+	}
+	return append(series, icalSeries{start, rule})
 }
 
 // mapRecurrenceToRRule maps DoIt recurrence rules to iCal RRULE values.
