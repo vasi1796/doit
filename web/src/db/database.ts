@@ -1,4 +1,4 @@
-import type { RemoteEvent } from './merge-events'
+import type { RemoteEvent } from './sync-events'
 import Dexie, { type Table } from 'dexie'
 import type { Task, Subtask, Label, List } from '../api/types'
 

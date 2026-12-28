@@ -28,7 +28,7 @@ vi.mock('../db/merge-events', () => ({
   mergeRemoteEvents: vi.fn(),
 }))
 
-const okResponse = { ok: true, status: 200, json: async () => ({}) }
+const okResponse = { ok: true, status: 200, json: async () => ({ events: [] }) }
 
 // Fake WebSocket capturing the last created instance so tests can fire
 // onmessage manually.
@@ -159,11 +159,41 @@ describe('drain', () => {
 })
 
 describe('cursor persistence', () => {
+  const edit = {
+    id: 'e1', event_type: 'TaskPriorityUpdated', aggregate_type: 'task', aggregate_id: 'task',
+    data: { priority: 1 }, timestamp: new Date(5).toISOString(), counter: 1, version: 2,
+  }
   const eventsResponse = {
     ok: true,
     status: 200,
-    json: async () => ({ cursor: { hlc_time: 5, hlc_counter: 1 }, events: [{ id: 'e1' }] }),
+    json: async () => ({ cursor: { hlc_time: 5, hlc_counter: 1 }, events: [edit] }),
   }
+
+  it('acknowledges a successful push but retries malformed pulls from the old cursor', async () => {
+    const notify = vi.fn()
+    const engine = new SyncEngine()
+    engine.setNotifier(notify)
+    queuedOps.push({
+      id: 1, operationType: 'CompleteTask', aggregateId: 'other', data: '{}',
+      hlcTime: 1, hlcCounter: 0, createdAt: 1,
+    })
+    const response = await eventsResponse.json()
+    fetchMock.mockResolvedValue({
+      ...eventsResponse,
+      json: async () => ({ ...response, events: [{ ...edit, data: { priority: '3' } }] }),
+    })
+    await engine.sync()
+    expect(bulkDeleteSpy).toHaveBeenCalledWith([1])
+    queuedOps.length = 0
+    await engine.sync()
+    expect(cursorPutSpy).not.toHaveBeenCalled()
+    expect(mergeRemoteEvents).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    fetchMock.mockResolvedValue(eventsResponse)
+    await engine.sync()
+    expect(cursorPutSpy).toHaveBeenCalledOnce()
+    expect(mergeRemoteEvents).toHaveBeenCalledOnce()
+  })
 
   it('merges events before persisting the cursor', async () => {
     const engine = new SyncEngine()
@@ -208,7 +238,7 @@ describe('retry expiry', () => {
     const run = engine.sync()
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
 
-    fetchResolvers[0]({ ok: true, status: 200, json: async () => ({ failed_ops: [0] }) })
+    fetchResolvers[0]({ ok: true, status: 200, json: async () => ({ events: [], failed_ops: [0] }) })
     await run
 
     expect(bulkDeleteSpy).toHaveBeenCalledWith([])
@@ -290,7 +320,7 @@ describe('offline uploads', () => {
 
   it('persists the same operation ID across a lost response and engine restart', async () => {
     queue(1, 'Notes')
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 502 }).mockResolvedValueOnce(okResponse)
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 502 })).mockResolvedValueOnce(okResponse)
     await new SyncEngine().sync()
     await new SyncEngine().sync()
     const ids = fetchMock.mock.calls.map(([, request]) => JSON.parse(request.body).operations[0].operation_id)

@@ -1,11 +1,10 @@
 import { uuid } from './uuid'
 import { db, type SyncOp } from './database'
-import { mergeRemoteEvents, type RemoteEvent } from './merge-events'
+import { mergeRemoteEvents } from './merge-events'
+import { decodeResponse, decodePage, InvalidSyncData, type SyncPosition } from './sync-events'
 import { redirectToLogin } from '../api/http'
 
 const PAGE_SIZE = 500
-type Position = { hlc_time: number; hlc_counter: number }
-type PullPage = { events: RemoteEvent[]; cursor: Position; more?: boolean; failed_ops?: number[] }
 
 const BASE_INTERVAL = 30_000     // 30 seconds
 const MAX_INTERVAL = 300_000     // 5 minutes
@@ -157,6 +156,10 @@ export class SyncEngine {
       }
       await this.sendBatch(ops, blocked, true)
     } catch (err) {
+      if (err instanceof InvalidSyncData && !this.mergeFailureNotified) {
+        this.mergeFailureNotified = true
+        this.notify?.('Some changes from another device could not be applied — retrying')
+      }
       console.warn('sync: poll failed', err)
       this.increaseBackoff()
     } finally {
@@ -181,16 +184,14 @@ export class SyncEngine {
         : { hlc_time: 0, hlc_counter: 0 },
     }
 
-    let result = await this.request(body)
+    const result = await this.request(body)
     if (!result) return
-
-    const failedIndices = new Set<number>(result.failed_ops ?? [])
 
     const successOpIds: number[] = []
     for (const [i, op] of ops.entries()) {
       if (this.halted) return
       if (!op.id) continue
-      if (!failedIndices.has(i)) {
+      if (!result.failed.has(i)) {
         successOpIds.push(op.id)
         continue
       }
@@ -204,11 +205,13 @@ export class SyncEngine {
     }
     if (this.halted) return
     await db.syncQueue.bulkDelete(successOpIds)
-    if (!pull) return true
+    if (!body.cursor) return true
 
     // An empty pull (including a server-side read failure) cannot
     // confirm that a legacy cursor has been repaired.
-    if (!result.events?.length || this.halted) {
+    if (this.halted) return
+    let page = decodePage(result, body.cursor)
+    if (!page) {
       this.resetBackoff()
       return
     }
@@ -217,42 +220,31 @@ export class SyncEngine {
     try {
       // Keep network waits outside the transaction. Only the last page stays
       // in memory when committing the pull, even during a full history repair.
-      if (result.more) {
+      if (page.more) {
         await db.replayPages.where('createdAt').below(Date.now() - 86_400_000).delete()
       }
-      let previous = body.cursor
-      while (result.more) {
-        const next = result.cursor
-        if (!next || !previous || next.hlc_time < previous.hlc_time ||
-          (next.hlc_time === previous.hlc_time && next.hlc_counter <= previous.hlc_counter)) {
-          throw new Error('Sync page did not advance')
-        }
+      while (page.more) {
+        const next = page.cursor
         if (this.halted) return
-        await db.replayPages.put({ run: staged.run, page: staged.count++, createdAt: Date.now(), events: result.events })
+        await db.replayPages.put({ run: staged.run, page: staged.count++, createdAt: Date.now(), events: page.events })
         if (this.halted) return
-        previous = next
-        result = await this.request({ operations: [], limit: PAGE_SIZE, cursor: next })
-        if (!result) return
-        if (!result.events?.length || !result.cursor) throw new Error('Incomplete sync page')
+        const response = await this.request({ operations: [], limit: PAGE_SIZE, cursor: next })
+        if (!response) return
+        page = decodePage(response, next)
+        if (!page) throw new InvalidSyncData('Incomplete sync page')
       }
       if (this.halted) return
-      if (!await mergeRemoteEvents(result.events, cursor, staged)) {
-        // Retry the whole batch from the same cursor on the next pull.
-        if (!this.mergeFailureNotified) {
-          this.mergeFailureNotified = true
-          this.notify?.('Some changes from another device could not be applied — retrying')
-        }
-        this.increaseBackoff()
-        return
+      if (!await mergeRemoteEvents(page.events, cursor, staged)) {
+        throw new InvalidSyncData('Could not apply sync batch')
       }
       this.mergeFailureNotified = false
 
-      if (result.cursor && !this.halted) {
+      if (!this.halted) {
         await db.syncState.put({
           key: 'cursor',
           eventCursor: true,
-          hlcTime: result.cursor.hlc_time,
-          hlcCounter: result.cursor.hlc_counter,
+          hlcTime: page.cursor.hlc_time,
+          hlcCounter: page.cursor.hlc_counter,
         })
       }
     } finally {
@@ -261,7 +253,7 @@ export class SyncEngine {
     this.resetBackoff()
   }
 
-  private async request(body: object): Promise<PullPage | undefined> {
+  private async request(body: { operations: ReturnType<typeof toWire>[]; limit: number; cursor?: SyncPosition }) {
     const res = await fetch('/api/v1/sync', {
       method: 'POST',
       credentials: 'include',
@@ -291,10 +283,10 @@ export class SyncEngine {
       return
     }
 
-    const result: PullPage = await res.json()
+    const result: unknown = await res.json()
     if (this.halted) return
 
-    return result
+    return decodeResponse(result, body.operations.length)
   }
 
   /** Trigger a sync soon after a local write. Debounces rapid writes. */
