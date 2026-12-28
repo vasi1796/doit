@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mergeRemoteEvents } from '../db/merge-events'
+import { db } from '../db/database'
+import { decodeEvent } from '../db/sync-events'
 import type { FieldHLC } from '../db/database'
 
 const { tasks, lists, labels } = vi.hoisted(() => ({
@@ -43,7 +45,7 @@ function remoteEvent(
   timeMs: number,
   counter = 0,
 ) {
-  return {
+  return decodeEvent({
     id: `evt-${eventType}-${timeMs}`,
     aggregate_id: aggId,
     aggregate_type: 'task',
@@ -53,7 +55,7 @@ function remoteEvent(
     timestamp: new Date(timeMs).toISOString(),
     counter,
     version: 1,
-  }
+  })
 }
 
 const T0 = Date.parse('2026-07-26T10:00:00Z')
@@ -211,14 +213,14 @@ describe('mergeRemoteEvents — unknown event types', () => {
     warn.mockRestore()
   })
 
-  it('a throwing event marks the batch as not fully applied', async () => {
+  it('a failed database write marks the batch as not fully applied', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
+    const put = vi.spyOn(db.tasks, 'put').mockRejectedValueOnce(new Error('Storage full'))
     const allApplied = await mergeRemoteEvents([
-      // Null payload makes the TaskCompleted handler throw on property access
-      remoteEvent('TaskCompleted', 't1', null as unknown as Record<string, unknown>, T0),
+      remoteEvent('TaskCreated', 't1', { title: 'Milk', position: 'a' }, T0),
     ])
-
+    put.mockRestore()
     expect(allApplied).toBe(false)
     warn.mockRestore()
   })

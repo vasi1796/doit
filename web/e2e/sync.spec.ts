@@ -121,35 +121,51 @@ test('missed occurrences are recovered and new ones appear on the completing dev
   }
 })
 
-test('a failed batch rolls back before the next pull retries it', async ({ page }) => {
-  await mockApiEmpty(page)
-  let ping!: () => void
-  await page.routeWebSocket('**/api/v1/ws', ws => {
-    ping = () => ws.send(JSON.stringify({ type: 'sync' }))
-  })
-  const create = {
-    id: 'create', aggregate_type: 'task', aggregate_id: 'task', event_type: 'TaskCreated',
-    data: { title: 'Batch task', position: 'a' }, timestamp: new Date(1000).toISOString(), counter: 0,
-  }
-  let retry = false
-  await page.route('**/api/v1/sync', route => {
-    const { cursor } = route.request().postDataJSON()
-    if (cursor.hlc_time === 0) {
-      return route.fulfill({ json: { events: [create], more: true, cursor: { hlc_time: 1000, hlc_counter: 0 } } })
+for (const failure of ['malformed title', 'storage error']) {
+  test(`a ${failure} on the last page retries the whole pull`, async ({ page }) => {
+    if (failure === 'storage error') {
+      await page.addInitScript(() => {
+        const put = IDBObjectStore.prototype.put
+        IDBObjectStore.prototype.put = function (value, key) {
+          if (this.name === 'tasks' && value.title === 'Interrupted') {
+            throw new DOMException('Storage full', 'QuotaExceededError')
+          }
+          return put.call(this, value, key)
+        }
+      })
     }
-    const events = cursor.hlc_counter === 0 ? [{
-      ...create, id: 'rename', event_type: 'TaskTitleUpdated', counter: 1,
-      data: retry ? { title: 'Recovered task' } : null,
-    }] : []
-    return route.fulfill({ json: { events, cursor: { hlc_time: 1000, hlc_counter: 1 } } })
+    await mockApiEmpty(page)
+    let ping!: () => void
+    await page.routeWebSocket('**/api/v1/ws', ws => {
+      ping = () => ws.send(JSON.stringify({ type: 'sync' }))
+    })
+    const create = {
+      id: 'create', aggregate_type: 'task', aggregate_id: 'task', event_type: 'TaskCreated',
+      data: { title: 'Batch task', position: 'a' }, timestamp: new Date(1000).toISOString(), counter: 0,
+    }
+    let retry = false
+    const cursors: number[] = []
+    await page.route('**/api/v1/sync', route => {
+      const { cursor } = route.request().postDataJSON()
+      cursors.push(cursor.hlc_time)
+      if (cursor.hlc_time === 0) {
+        return route.fulfill({ json: { events: [create], more: true, cursor: { hlc_time: 1000, hlc_counter: 0 } } })
+      }
+      const events = cursor.hlc_counter === 0 ? [{
+        ...create, id: 'rename', event_type: 'TaskTitleUpdated', counter: 1,
+        data: { title: retry ? 'Recovered task' : failure === 'storage error' ? 'Interrupted' : 7 },
+      }] : []
+      return route.fulfill({ json: { events, cursor: { hlc_time: 1000, hlc_counter: 1 } } })
+    })
+    await page.goto('/inbox')
+    await expect(page.getByText(/could not be applied/)).toBeVisible()
+    await expect(page.getByText('Batch task')).toHaveCount(0)
+    retry = true
+    ping()
+    await expect(page.getByText('Recovered task')).toBeVisible()
+    expect(cursors.slice(0, 4)).toEqual([0, 1000, 0, 1000])
   })
-  await page.goto('/inbox')
-  await expect(page.getByText(/could not be applied/)).toBeVisible()
-  await expect(page.getByText('Batch task')).toHaveCount(0)
-  retry = true
-  ping()
-  await expect(page.getByText('Recovered task')).toBeVisible()
-})
+}
 
 test('the launch mark animates only during a cold start and respects reduced motion', async ({ page }) => {
   await mockApiEmpty(page)

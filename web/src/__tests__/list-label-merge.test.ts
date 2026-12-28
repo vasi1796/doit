@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { applyFieldLWW, mergeRemoteEvents } from '../db/merge-events'
+import { decodeEvent } from '../db/sync-events'
 import type { FieldHLC } from '../db/database'
 
 // In-memory stand-ins for the Dexie lists/labels tables. Hoisted because
@@ -45,7 +46,7 @@ function remoteEvent(
   timeMs: number,
   counter = 0,
 ) {
-  return {
+  return decodeEvent({
     id: `evt-${eventType}-${timeMs}`,
     aggregate_id: aggId,
     aggregate_type: eventType.startsWith('List') ? 'list' : 'label',
@@ -55,7 +56,7 @@ function remoteEvent(
     timestamp: new Date(timeMs).toISOString(),
     counter,
     version: 1,
-  }
+  })
 }
 
 const T0 = Date.parse('2026-07-24T10:00:00Z')

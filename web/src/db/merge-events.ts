@@ -1,134 +1,10 @@
 import { removeList, removeLabelLinks } from './delete-entity'
 import { db, TASK_LWW_FIELDS } from './database'
 import type { FieldHLC, SyncCursor } from './database'
-import type { Table, UpdateSpec } from 'dexie'
 import { clock } from './clock'
 import { compare, type HLCTimestamp } from '../hlc/hlc'
 import { mergeLWW } from '../crdt/lww'
-import type { Priority } from '../api/types'
-
-// ---------------------------------------------------------------------------
-// Typed payload interfaces for each event type
-// ---------------------------------------------------------------------------
-
-interface TaskCreatedPayload {
-  title: string
-  description?: string
-  priority?: number
-  due_date?: string
-  due_time?: string
-  list_id?: string
-  position: string
-}
-
-interface TaskTitleUpdatedPayload {
-  title: string
-}
-
-interface TaskDescriptionUpdatedPayload {
-  description: string
-}
-
-interface TaskPriorityUpdatedPayload {
-  priority: number
-}
-
-interface TaskDueDateUpdatedPayload {
-  due_date?: string
-}
-
-interface TaskDueTimeUpdatedPayload {
-  due_time?: string
-}
-
-interface TaskRecurrenceUpdatedPayload {
-  recurrence_rule?: string
-}
-
-interface TaskCompletedPayload {
-  completed_at: string
-}
-
-interface TaskMovedPayload {
-  list_id: string | null
-  position: string
-}
-
-interface TaskReorderedPayload {
-  position: string
-}
-
-interface LabelOnTaskPayload {
-  label_id: string
-}
-
-interface SubtaskCreatedPayload {
-  subtask_id: string
-  title: string
-  position: string
-}
-
-interface SubtaskIdPayload {
-  subtask_id: string
-}
-
-interface SubtaskTitleUpdatedPayload {
-  subtask_id: string
-  title: string
-}
-
-interface ListCreatedPayload {
-  name: string
-  colour?: string
-  icon?: string
-  position: string
-}
-
-interface ListNameUpdatedPayload {
-  name: string
-}
-
-interface ListColourUpdatedPayload {
-  colour: string
-}
-
-interface LabelNameUpdatedPayload {
-  name: string
-}
-
-interface LabelColourUpdatedPayload {
-  colour: string
-}
-
-interface LabelCreatedPayload {
-  name: string
-  colour?: string
-  position?: string
-}
-
-interface ListReorderedPayload {
-  position: string
-}
-
-interface LabelReorderedPayload {
-  position: string
-}
-
-/**
- * A remote event received from the sync response.
- * Matches the Go eventstore.Event JSON shape.
- */
-export interface RemoteEvent {
-  id: string
-  aggregate_id: string
-  aggregate_type: string
-  event_type: string
-  user_id: string
-  data: Record<string, unknown>
-  timestamp: string  // ISO 8601
-  counter: number
-  version: number
-}
+import type { RemoteEvent } from './sync-events'
 
 /**
  * Commit a pull as one change so live queries never see intermediate history.
@@ -172,33 +48,19 @@ export async function mergeRemoteEvents(events: RemoteEvent[], previous?: SyncCu
   }
 }
 
-const CREATE_ECHO_EXCLUDED = ['is_completed', 'is_deleted', 'recurrence_rule']
-
 async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<void> {
   const aggId = event.aggregate_id
-  const data = event.data
+  const { event_type, data } = event
   const updatedAt = event.timestamp
 
-  switch (event.event_type) {
+  switch (event_type) {
     // ---- Task events ----
     case 'TaskCreated': {
-      const p = data as unknown as TaskCreatedPayload
       const existingTask = await db.tasks.get(aggId)
       if (existingTask) {
-        // Redelivered create (merge is at-least-once): per-field LWW so newer
-        // local edits survive. is_completed/is_deleted/recurrence_rule are
-        // excluded on purpose — a create payload carries no such facts, and
-        // the server re-echoes the create with a fresh HLC that would beat an
-        // in-flight local completion or recurrence edit.
-        await mergeTaskField(aggId, eventHLC, {
-          title: p.title,
-          description: p.description,
-          priority: (p.priority ?? 0) as Priority,
-          due_date: p.due_date ? p.due_date.split('T')[0] : undefined,
-          due_time: p.due_time,
-          list_id: p.list_id ?? undefined,
-          position: p.position,
-        }, TASK_LWW_FIELDS.filter((f) => !CREATE_ECHO_EXCLUDED.includes(f)))
+        // Only the fields decoded from a create can compete with local edits.
+        // Completion, deletion and recurrence have their own events.
+        await mergeTaskField(aggId, eventHLC, data, Object.keys(data))
         break
       }
       const hlcEntry = { time: eventHLC.time, counter: eventHLC.counter }
@@ -208,13 +70,7 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       }
       await db.tasks.put({
         id: aggId,
-        title: p.title,
-        description: p.description,
-        priority: (p.priority ?? 0) as Priority,
-        due_date: p.due_date ? p.due_date.split('T')[0] : undefined,
-        due_time: p.due_time,
-        list_id: p.list_id ?? undefined,
-        position: p.position,
+        ...data,
         is_completed: false,
         is_deleted: false,
         created_at: updatedAt,
@@ -226,48 +82,21 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       break
     }
 
-    case 'TaskTitleUpdated': {
-      const p = data as unknown as TaskTitleUpdatedPayload
-      await mergeTaskField(aggId, eventHLC, { title: p.title }, ['title'])
+    case 'TaskTitleUpdated':
+    case 'TaskDescriptionUpdated':
+    case 'TaskPriorityUpdated':
+    case 'TaskDueDateUpdated':
+    case 'TaskDueTimeUpdated':
+    case 'TaskRecurrenceUpdated':
+    case 'TaskMoved':
+    case 'TaskReordered':
+      await mergeTaskField(aggId, eventHLC, data, Object.keys(data))
       break
-    }
-
-    case 'TaskDescriptionUpdated': {
-      const p = data as unknown as TaskDescriptionUpdatedPayload
-      await mergeTaskField(aggId, eventHLC, { description: p.description }, ['description'])
-      break
-    }
-
-    case 'TaskPriorityUpdated': {
-      const p = data as unknown as TaskPriorityUpdatedPayload
-      await mergeTaskField(aggId, eventHLC, { priority: p.priority }, ['priority'])
-      break
-    }
-
-    case 'TaskDueDateUpdated': {
-      const p = data as unknown as TaskDueDateUpdatedPayload
-      const dueDate = p.due_date ? p.due_date.split('T')[0] : undefined
-      await mergeTaskField(aggId, eventHLC, { due_date: dueDate }, ['due_date'])
-      break
-    }
-
-    case 'TaskDueTimeUpdated': {
-      const p = data as unknown as TaskDueTimeUpdatedPayload
-      await mergeTaskField(aggId, eventHLC, { due_time: p.due_time }, ['due_time'])
-      break
-    }
-
-    case 'TaskRecurrenceUpdated': {
-      const p = data as unknown as TaskRecurrenceUpdatedPayload
-      await mergeTaskField(aggId, eventHLC, { recurrence_rule: p.recurrence_rule }, ['recurrence_rule'])
-      break
-    }
 
     case 'TaskCompleted': {
-      const p = data as unknown as TaskCompletedPayload
       await mergeTaskField(aggId, eventHLC, {
         is_completed: true,
-        completed_at: p.completed_at,
+        completed_at: data.completed_at,
       }, ['is_completed'])
       break
     }
@@ -284,78 +113,54 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       await mergeTaskField(aggId, eventHLC, { is_deleted: false }, ['is_deleted'])
       break
 
-    case 'TaskMoved': {
-      const p = data as unknown as TaskMovedPayload
-      await mergeTaskField(aggId, eventHLC, {
-        list_id: p.list_id ?? undefined,
-        position: p.position,
-      }, ['list_id', 'position'])
-      break
-    }
-
-    case 'TaskReordered': {
-      const p = data as unknown as TaskReorderedPayload
-      await mergeTaskField(aggId, eventHLC, {
-        position: p.position,
-      }, ['position'])
-      break
-    }
-
     // ---- Label-on-task events ----
     case 'LabelAdded': {
-      const p = data as unknown as LabelOnTaskPayload
-      await db.taskLabels.put({ taskId: aggId, labelId: p.label_id })
+      await db.taskLabels.put({ taskId: aggId, labelId: data.label_id })
       break
     }
 
     case 'LabelRemoved': {
-      const p = data as unknown as LabelOnTaskPayload
-      await db.taskLabels.where({ taskId: aggId, labelId: p.label_id }).delete()
+      await db.taskLabels.where({ taskId: aggId, labelId: data.label_id }).delete()
       break
     }
 
     // ---- Subtask events ----
     case 'SubtaskCreated': {
-      const p = data as unknown as SubtaskCreatedPayload
       await db.subtasks.put({
-        id: p.subtask_id,
+        id: data.subtask_id,
         taskId: aggId,
-        title: p.title,
+        title: data.title,
         is_completed: false,
-        position: p.position,
+        position: data.position,
       })
       break
     }
 
     case 'SubtaskCompleted': {
-      const p = data as unknown as SubtaskIdPayload
-      await db.subtasks.update(p.subtask_id, { is_completed: true })
+      await db.subtasks.update(data.subtask_id, { is_completed: true })
       break
     }
 
     case 'SubtaskUncompleted': {
-      const p = data as unknown as SubtaskIdPayload
-      await db.subtasks.update(p.subtask_id, { is_completed: false })
+      await db.subtasks.update(data.subtask_id, { is_completed: false })
       break
     }
 
     case 'SubtaskTitleUpdated': {
-      const p = data as unknown as SubtaskTitleUpdatedPayload
-      await db.subtasks.update(p.subtask_id, { title: p.title })
+      await db.subtasks.update(data.subtask_id, { title: data.title })
       break
     }
 
     // ---- List events ----
     case 'ListCreated': {
-      const p = data as unknown as ListCreatedPayload
       const existingList = await db.lists.get(aggId)
       if (!existingList) {
         await db.lists.put({
           id: aggId,
-          name: p.name,
-          colour: p.colour,
-          icon: p.icon,
-          position: p.position,
+          name: data.name,
+          colour: data.colour,
+          icon: data.icon,
+          position: data.position,
           created_at: updatedAt,
           updated_at: updatedAt,
         })
@@ -364,11 +169,11 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       // Redelivered create (merge is at-least-once): route the payload
       // through per-field LWW so tracked local edits with newer HLCs survive
       // instead of being clobbered by a whole-record put.
-      await mergeEntityField(db.lists, aggId, eventHLC, 'name', p.name, { updated_at: updatedAt })
-      if (p.colour !== undefined) {
-        await mergeEntityField(db.lists, aggId, eventHLC, 'colour', p.colour, { updated_at: updatedAt })
+      await mergeEntityField(db.lists, aggId, eventHLC, 'name', data.name, { updated_at: updatedAt })
+      if (data.colour !== undefined) {
+        await mergeEntityField(db.lists, aggId, eventHLC, 'colour', data.colour, { updated_at: updatedAt })
       }
-      await mergeEntityField(db.lists, aggId, eventHLC, 'position', p.position, { updated_at: updatedAt })
+      await mergeEntityField(db.lists, aggId, eventHLC, 'position', data.position, { updated_at: updatedAt })
       break
     }
 
@@ -377,42 +182,38 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       break
 
     case 'ListReordered': {
-      const p = data as unknown as ListReorderedPayload
-      await mergeEntityField(db.lists, aggId, eventHLC, 'position', p.position, { updated_at: updatedAt })
+      await mergeEntityField(db.lists, aggId, eventHLC, 'position', data.position, { updated_at: updatedAt })
       break
     }
 
     case 'ListNameUpdated': {
-      const p = data as unknown as ListNameUpdatedPayload
-      await mergeEntityField(db.lists, aggId, eventHLC, 'name', p.name, { updated_at: updatedAt })
+      await mergeEntityField(db.lists, aggId, eventHLC, 'name', data.name, { updated_at: updatedAt })
       break
     }
 
     case 'ListColourUpdated': {
-      const p = data as unknown as ListColourUpdatedPayload
-      await mergeEntityField(db.lists, aggId, eventHLC, 'colour', p.colour, { updated_at: updatedAt })
+      await mergeEntityField(db.lists, aggId, eventHLC, 'colour', data.colour, { updated_at: updatedAt })
       break
     }
 
     // ---- Label events ----
     case 'LabelCreated': {
-      const p = data as unknown as LabelCreatedPayload
       const existingLabel = await db.labels.get(aggId)
       if (!existingLabel) {
         await db.labels.put({
           id: aggId,
-          name: p.name,
-          colour: p.colour,
-          position: p.position,
+          name: data.name,
+          colour: data.colour,
+          position: data.position,
         })
         break
       }
-      await mergeEntityField(db.labels, aggId, eventHLC, 'name', p.name)
-      if (p.colour !== undefined) {
-        await mergeEntityField(db.labels, aggId, eventHLC, 'colour', p.colour)
+      await mergeEntityField(db.labels, aggId, eventHLC, 'name', data.name)
+      if (data.colour !== undefined) {
+        await mergeEntityField(db.labels, aggId, eventHLC, 'colour', data.colour)
       }
-      if (p.position !== undefined) {
-        await mergeEntityField(db.labels, aggId, eventHLC, 'position', p.position)
+      if (data.position !== undefined) {
+        await mergeEntityField(db.labels, aggId, eventHLC, 'position', data.position)
       }
       break
     }
@@ -422,27 +223,28 @@ async function applyEvent(event: RemoteEvent, eventHLC: HLCTimestamp): Promise<v
       break
 
     case 'LabelReordered': {
-      const p = data as unknown as LabelReorderedPayload
-      await mergeEntityField(db.labels, aggId, eventHLC, 'position', p.position)
+      await mergeEntityField(db.labels, aggId, eventHLC, 'position', data.position)
       break
     }
 
     case 'LabelNameUpdated': {
-      const p = data as unknown as LabelNameUpdatedPayload
-      await mergeEntityField(db.labels, aggId, eventHLC, 'name', p.name)
+      await mergeEntityField(db.labels, aggId, eventHLC, 'name', data.name)
       break
     }
 
     case 'LabelColourUpdated': {
-      const p = data as unknown as LabelColourUpdatedPayload
-      await mergeEntityField(db.labels, aggId, eventHLC, 'colour', p.colour)
+      await mergeEntityField(db.labels, aggId, eventHLC, 'colour', data.colour)
       break
     }
 
-    default:
+    case 'Unknown':
       // Unknown types are logged and skipped, not failed: a newer client's
       // event must not wedge this device's cursor behind it forever.
-      console.warn('merge-events: unknown event type', event.event_type, event.id)
+      console.warn('merge-events: unknown event type', event.name, event.id)
+      break
+
+    default:
+      event satisfies never
   }
 }
 
@@ -473,8 +275,8 @@ export function applyFieldLWW(
 }
 
 /** Per-field LWW merge for list/label rows (one helper for both tables). */
-async function mergeEntityField<T extends { field_hlcs?: FieldHLC }>(
-  table: Table<T>,
+async function mergeEntityField(
+  table: typeof db.lists | typeof db.labels,
   id: string,
   eventHLC: HLCTimestamp,
   field: 'name' | 'colour' | 'position',
@@ -488,9 +290,7 @@ async function mergeEntityField<T extends { field_hlcs?: FieldHLC }>(
   }
   const { wins, fieldHlcs } = applyFieldLWW(local.field_hlcs, field, eventHLC)
   if (wins) {
-    const change = { [field]: value }
-    // UpdateSpec<T> cannot be checked structurally against a generic T
-    await table.update(id, { ...change, ...extraChanges, field_hlcs: fieldHlcs } as unknown as UpdateSpec<T>)
+    await table.update(id, { [field]: value, ...extraChanges, field_hlcs: fieldHlcs })
   }
 }
 
@@ -522,8 +322,7 @@ async function mergeTaskField(
     counter: local.hlc_counter ?? 0,
   }
 
-  // Check if the remote event wins for ALL specified fields
-  // (fields from the same event share the same HLC, so they win or lose together)
+  // Compare each field independently against its latest local edit.
   let anyFieldWins = false
   for (const fieldName of fieldNames) {
     const localFieldHLC: HLCTimestamp = fieldHlcs[fieldName]
