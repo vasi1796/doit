@@ -41,6 +41,19 @@ test.describe('App layout', () => {
     expect(requests).toBe(1)
   })
 
+  test('Trash explains retention and restores older tasks without an expiry countdown', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-06-01T12:00:00Z'))
+    await page.goto('/trash')
+    const main = page.getByRole('main')
+    await expect(main.getByText('Old task to clean up')).toBeVisible()
+    await expect(main.getByTitle(/Auto-delete/)).toHaveCount(0)
+    await expect(main.getByText('Tasks stay in Trash until you restore them.')).toBeVisible()
+    await main.getByRole('button', { name: 'Restore' }).click()
+    await expect(main.getByText('Trash is empty')).toBeVisible()
+    await page.goto('/inbox')
+    await expect(page.getByTestId('task-row').filter({ hasText: 'Old task to clean up' })).toBeVisible()
+  })
+
   test('mobile tabs stay tappable over a long Completed list', async ({ page, isMobile }) => {
     test.skip(!isMobile, 'Only narrow screens have a bottom bar')
     const tasks = Array.from({ length: 24 }, (_, i) => ({

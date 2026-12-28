@@ -59,18 +59,6 @@ export function formatDisplayTime(timeStr: string): string {
   return `${hour}:${m.toString().padStart(2, '0')} ${ampm}`
 }
 
-/** Whole days between an ISO timestamp and now, floored at 0. Used by the trash
- *  auto-delete countdown — pass an `updated_at` (or a future `deleted_at`)
- *  and the 30-day TTL window. Returns null when the input is missing. */
-export function daysUntilTTL(fromTimestamp: string | undefined, ttlDays: number): number | null {
-  if (!fromTimestamp) return null
-  const deleted = new Date(fromTimestamp)
-  const expires = new Date(deleted)
-  expires.setDate(expires.getDate() + ttlDays)
-  const days = Math.ceil((expires.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-  return Math.max(0, days)
-}
-
 /** Returns YYYY-MM-DD strings for the next N days starting from tomorrow
  *  (excludes today). Used by the Upcoming page. */
 export function nextNDays(n: number, from = todayStr()): string[] {
