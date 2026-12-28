@@ -156,7 +156,7 @@ function TaskLayout() {
 
   return (
     <LayoutCtx.Provider value={context}>
-      <div className="flex h-screen">
+      <div className="flex h-dvh md:h-screen">
         <AppNavigation lists={lists} labels={labels} taskCounts={taskCounts} onSearchOpen={() => setSearchOpen(true)} />
 
         <main className="flex-1 overflow-y-auto pb-[calc(var(--bottom-nav-height)+var(--safe-area-bottom)+10px)] md:pb-0 min-w-0">
