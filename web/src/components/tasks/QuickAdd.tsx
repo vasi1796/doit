@@ -1,4 +1,4 @@
-import { useCallback, useImperativeHandle, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { MarkdownEditor } from '../common/MarkdownEditor'
 import * as operations from '../../db/operations'
@@ -14,7 +14,6 @@ import type { List, Label, Priority } from '../../api/types'
 import { COLORS } from '../../constants'
 
 interface QuickAddProps {
-  ref?: React.Ref<{ focus: () => void }>
   listId?: string
   dueDate?: string
   labelId?: string
@@ -38,7 +37,7 @@ function newDraft({ listId = '', dueDate = '', labelId }: QuickAddProps) {
 }
 
 export function QuickAdd(props: QuickAddProps) {
-  const { ref, listId, lists, labels, onCreated, initialExpanded } = props
+  const { listId, lists, labels, onCreated, initialExpanded } = props
   const { toast } = useToast()
   const [draft, setDraft] = useState(() => newDraft(props))
   const { title, description, priority, dueDate, dueTime, recurrence, selectedListId, selectedLabelIds } = draft
@@ -54,13 +53,6 @@ export function QuickAdd(props: QuickAddProps) {
     inputRef.current = input
     input?.focus()
   }, [])
-
-  useImperativeHandle(ref, () => ({
-    focus() {
-      setExpanded(true)
-      inputRef.current?.focus()
-    },
-  }), [])
 
   function change(fields: Partial<typeof draft>) {
     setDraft(previous => ({ ...previous, ...fields }))

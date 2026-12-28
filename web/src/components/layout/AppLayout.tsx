@@ -1,5 +1,5 @@
 import { FailedChanges } from '../common/FailedChanges'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AppNavigation } from './AppNavigation'
@@ -70,8 +70,6 @@ function useKeyboardShortcuts({
 }
 
 function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; labels: Label[]; pathname: string; onClose: () => void }) {
-  const quickAddRef = useRef<{ focus: () => void } | null>(null)
-
   // Derive context from current route
   const listMatch = pathname.match(/^\/lists\/(.+)/)
   const labelMatch = pathname.match(/^\/labels\/(.+)/)
@@ -81,9 +79,7 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
   const prefilledDueDate = isToday ? todayStr() : undefined
   const prefilledLabelId = labelMatch ? labelMatch[1] : undefined
 
-  // Auto-focus on mount + Escape to close
   useEffect(() => {
-    quickAddRef.current?.focus()
     const handleEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
@@ -99,7 +95,6 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
       <button type="button" aria-label="Close new task" className="absolute inset-0" onClick={onClose} />
       <div className="relative w-full max-w-[480px] mx-4">
         <QuickAdd
-          ref={quickAddRef}
           lists={lists}
           labels={labels}
           listId={prefilledListId}
