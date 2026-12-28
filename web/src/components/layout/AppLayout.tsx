@@ -1,5 +1,5 @@
 import { FailedChanges } from '../common/FailedChanges'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AppNavigation } from './AppNavigation'
@@ -41,7 +41,8 @@ function useKeyboardShortcuts({
   setQuickAddOpen: React.Dispatch<React.SetStateAction<boolean>>
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>
 }) {
-  useEffect(() => {
+  // The first key can arrive as soon as the task view appears.
+  useLayoutEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       const isInInput = e.target instanceof HTMLElement && (
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable

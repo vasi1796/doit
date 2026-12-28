@@ -75,6 +75,22 @@ test.describe('App layout', () => {
     await expect(detail).toHaveCount(0)
   })
 
+  test('Quick Add handles the first shortcut as soon as Today appears', async ({ page }) => {
+    // Send the first key in the same browser turn as the heading appears.
+    // Waiting for a locator round trip can hide the startup race.
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('main h1')) return
+        observer.disconnect()
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))
+      })
+      observer.observe(document, { childList: true, subtree: true })
+    })
+    await page.goto('/today')
+    const dialog = page.getByRole('dialog', { name: 'New task' })
+    await expect(dialog.getByRole('textbox', { name: 'Task name' })).toBeFocused()
+  })
+
   test('quick add takes focus and leaves shortcuts typed in its fields alone', async ({ page }) => {
     await page.goto('/lists/list-1')
     await expect(page.getByRole('heading', { name: 'Project Alpha' })).toBeVisible()
