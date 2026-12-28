@@ -22,8 +22,7 @@ export function BottomNav({ taskCounts, menuOpen, menuRef, onMenuToggle }: Botto
   return (
     <nav
       aria-label="Primary"
-      className="frosted-bottom-nav fixed bottom-0 left-0 right-0 border-t border-separator flex md:hidden"
-      style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+      className="frosted-bottom-nav fixed inset-x-0 bottom-0 z-40 flex border-t border-separator pb-[var(--safe-area-bottom)] md:hidden"
     >
       {state !== 'synced' && (
         <div className="absolute top-0 left-0 right-0 flex justify-center -translate-y-full pb-1">

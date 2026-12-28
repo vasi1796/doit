@@ -159,7 +159,7 @@ function TaskLayout() {
       <div className="flex h-screen">
         <AppNavigation lists={lists} labels={labels} taskCounts={taskCounts} onSearchOpen={() => setSearchOpen(true)} />
 
-        <main className="flex-1 overflow-y-auto pb-[60px] md:pb-0 min-w-0">
+        <main className="flex-1 overflow-y-auto pb-[calc(var(--bottom-nav-height)+var(--safe-area-bottom)+10px)] md:pb-0 min-w-0">
           <InstallBanner />
           <FailedChanges />
           <motion.div
@@ -177,7 +177,7 @@ function TaskLayout() {
           type="button"
           onClick={() => setQuickAddOpen(true)}
           aria-label="New task"
-          className="fixed right-5 bottom-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom,0px)+16px)] md:bottom-6 w-[56px] h-[56px] rounded-full bg-accent text-bg shadow-fab flex items-center justify-center z-50 hover:bg-accent-hover hover:scale-105 active:scale-95 transition-all"
+          className="fixed right-5 bottom-[calc(var(--bottom-nav-height)+var(--safe-area-bottom)+16px)] md:bottom-6 w-[56px] h-[56px] rounded-full bg-accent text-bg shadow-fab flex items-center justify-center z-50 hover:bg-accent-hover hover:scale-105 active:scale-95 transition-all"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />

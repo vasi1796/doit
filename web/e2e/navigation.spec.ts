@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { MOCK_COMPLETED_TASKS } from './fixtures/mock-data'
 import { mockApi } from './helpers/mock-api'
 
 test.describe('Default landing route', () => {
@@ -38,6 +39,36 @@ test.describe('App layout', () => {
     if (!isMobile) await page.getByRole('button', { name: 'More' }).click()
     await expect(sidebar.getByRole('link', { name: 'Project Alpha' })).toBeVisible()
     expect(requests).toBe(1)
+  })
+
+  test('mobile tabs stay tappable over a long Completed list', async ({ page, isMobile }) => {
+    test.skip(!isMobile, 'Only narrow screens have a bottom bar')
+    const tasks = Array.from({ length: 24 }, (_, i) => ({
+      ...MOCK_COMPLETED_TASKS[0], id: `done-${i}`, title: `Finished task ${i}`, position: String(i),
+    }))
+    await page.route('**/api/v1/tasks?is_completed=true', route => route.fulfill({ json: tasks }))
+    await page.goto('/inbox')
+    const nav = page.getByRole('navigation', { name: 'Primary' })
+    await nav.getByRole('link', { name: 'Done' }).tap()
+    const rows = page.getByTestId('task-row')
+    await expect(rows).toHaveCount(tasks.length)
+
+    // A covered bar still passes a visibility check. Tap through the real controls.
+    const more = nav.getByRole('button', { name: 'More' })
+    await more.tap()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(more).toBeFocused()
+
+    // WebKit emulation reports a zero inset even on the iPhone profile.
+    await page.addStyleTag({ content: ':root { --safe-area-bottom: 34px }' })
+    await rows.last().scrollIntoViewIfNeeded()
+    const lastBottom = await rows.last().evaluate(row => row.getBoundingClientRect().bottom)
+    expect(lastBottom).toBeLessThanOrEqual(await nav.evaluate(bar => bar.getBoundingClientRect().top))
+
+    await rows.nth(10).scrollIntoViewIfNeeded()
+    await nav.getByRole('link', { name: 'Today' }).tap()
+    await expect(page).toHaveURL(/\/today$/)
   })
 
   test('mobile search hands off from the drawer to task detail', async ({ page, isMobile }) => {
