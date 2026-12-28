@@ -77,3 +77,28 @@ test.describe('Sidebar list/label context menu', () => {
     await expect(page.getByRole('dialog', { name: 'Edit List' })).toBeVisible()
   })
 })
+
+test('cancelling list deletion and then deleting a label keeps the list intact', async ({ page, isMobile }) => {
+  await mockApi(page)
+  await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
+  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await page.goto('/today')
+  const more = page.getByRole('button', { name: 'More' })
+  if (isMobile) await more.click()
+
+  async function requestDelete(name: string) {
+    await page.getByRole('link', { name }).dispatchEvent('contextmenu', { clientX: 100, clientY: 250 })
+    await page.getByRole('menuitem', { name: 'Delete' }).click()
+  }
+
+  await requestDelete('Project Alpha')
+  const cancel = page.getByRole('dialog', { name: 'Delete List' }).getByRole('button', { name: 'Cancel' })
+  await expect(cancel).toBeFocused()
+  await cancel.press('Escape')
+  await requestDelete('Personal')
+  await page.getByRole('dialog', { name: 'Delete Label' }).getByRole('button', { name: 'Delete' }).click()
+  await expect(page.locator('main h1').first()).toHaveText('Inbox')
+  if (isMobile) await more.click()
+  await expect(page.getByRole('link', { name: 'Project Alpha' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Personal' })).toHaveCount(0)
+})
