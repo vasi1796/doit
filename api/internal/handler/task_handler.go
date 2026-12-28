@@ -68,14 +68,9 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var dueDate *time.Time
-	if req.DueDate != nil && *req.DueDate != "" {
-		parsed, err := time.Parse("2006-01-02", *req.DueDate)
-		if err != nil {
-			writeError(w, h.logger, http.StatusBadRequest, "invalid due_date format, expected YYYY-MM-DD")
-			return
-		}
-		dueDate = &parsed
+	dueDate, err := parseTaskDueDate(req.DueDate)
+	if mapDomainError(w, h.logger, err) {
+		return
 	}
 
 	var description string
@@ -103,9 +98,17 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.logger, http.StatusCreated, map[string]string{"id": taskID.String()})
 }
 
-// Keep the position used by existing sync clients that only specify a list.
-func defaultMovePosition() string {
-	return strconv.FormatInt(time.Now().UnixMilli(), 10)
+var errInvalidDueDate = errors.New("invalid due_date format, expected YYYY-MM-DD")
+
+func parseTaskDueDate(value *string) (*time.Time, error) {
+	if value == nil || *value == "" {
+		return nil, nil
+	}
+	date, err := time.Parse(time.DateOnly, *value)
+	if err != nil {
+		return nil, errInvalidDueDate
+	}
+	return &date, nil
 }
 
 // Update handles PATCH /api/v1/tasks/{id}
@@ -119,8 +122,16 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	patch, err := taskUpdateCommand(req, req.ListId != nil)
+	if mapDomainError(w, h.logger, err) {
+		return
+	}
+	writeCommandResult(w, h.logger, h.cmds.UpdateTask(r.Context(), taskID, userID, patch))
+}
 
+// Sync can explicitly move a task to Inbox with a null list ID. REST
+// treats a null ID as omitted, so each caller supplies the field presence.
+func taskUpdateCommand(req UpdateTaskRequest, listProvided bool) (domain.UpdateTask, error) {
 	var patch domain.UpdateTask
 	if req.Title != nil {
 		patch.Title = &domain.UpdateTaskTitle{Title: *req.Title}
@@ -132,14 +143,9 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		patch.Priority = &domain.UpdateTaskPriority{Priority: domain.Priority(*req.Priority)}
 	}
 	if req.DueDate != nil {
-		var dueDate *time.Time
-		if *req.DueDate != "" {
-			parsed, err := time.Parse("2006-01-02", *req.DueDate)
-			if err != nil {
-				writeError(w, h.logger, http.StatusBadRequest, "invalid due_date format, expected YYYY-MM-DD")
-				return
-			}
-			dueDate = &parsed
+		dueDate, err := parseTaskDueDate(req.DueDate)
+		if err != nil {
+			return domain.UpdateTask{}, err
 		}
 		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
 	}
@@ -156,16 +162,16 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Position != nil {
 		position = *req.Position
 	}
-	if req.ListId != nil {
+	if listProvided {
 		if position == "" {
-			position = defaultMovePosition()
+			// Existing clients can specify a destination without a position.
+			position = strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
 		patch.Move = &domain.MoveTask{ListID: req.ListId, Position: position}
 	} else if position != "" {
 		patch.Reorder = &domain.ReorderTask{Position: position}
 	}
-	err := h.cmds.UpdateTask(ctx, taskID, userID, patch)
-	writeCommandResult(w, h.logger, err)
+	return patch, nil
 }
 
 // Delete handles DELETE /api/v1/tasks/{id}

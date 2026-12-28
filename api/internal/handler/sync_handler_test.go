@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -709,6 +710,27 @@ func TestSyncUpdateTaskFieldCombinations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSyncExplicitClearsPreserveOmittedFields(t *testing.T) {
+	want := domain.UpdateTask{
+		DueDate: &domain.UpdateTaskDueDate{},
+		DueTime: &domain.UpdateTaskDueTime{},
+		Move:    &domain.MoveTask{Position: "b"},
+	}
+	for _, clear := range []any{nil, ""} {
+		cmds := &taskUpdateRecorder{}
+		data := map[string]any{"due_date": clear, "due_time": clear, "list_id": clear, "position": "b"}
+		rr := doSyncRequest(t, newTestSyncHandler(cmds), uuid.New(), syncRequest{Operations: []syncOperation{
+			{Type: OpUpdateTask, AggregateID: uuid.NewString(), Data: syncJSON(t, data)},
+		}})
+		if rr.Code != http.StatusOK || len(cmds.updates) != 1 {
+			t.Fatalf("clear with %#v: status %d, commands %d", clear, rr.Code, len(cmds.updates))
+		}
+		if got := cmds.updates[0]; !reflect.DeepEqual(got, want) {
+			t.Errorf("clear with %#v: got %+v, want %+v", clear, got, want)
+		}
 	}
 }
 

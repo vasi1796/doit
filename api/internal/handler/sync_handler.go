@@ -225,27 +225,25 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		if payload.priority != nil {
 			cmd.Priority = *payload.priority
 		}
-		if v := data["due_date"]; v != "" {
-			t, err := time.Parse(time.DateOnly, v)
-			if err != nil {
-				return fmt.Errorf("sync: invalid due_date: %w", err)
-			}
-			cmd.DueDate = &t
+		cmd.DueDate, err = parseTaskDueDate(payload.optionalText("due_date"))
+		if err != nil {
+			return err
 		}
 		if v := data["due_time"]; v != "" {
 			cmd.DueTime = &v
 		}
-		if v := data["list_id"]; v != "" {
-			id, err := uuid.Parse(v)
-			if err != nil {
-				return fmt.Errorf("sync: invalid list_id: %w", err)
-			}
-			cmd.ListID = &id
+		cmd.ListID, err = payload.listID()
+		if err != nil {
+			return err
 		}
 		return h.cmds.CreateTask(ctx, cmd)
 
 	case OpUpdateTask:
-		return h.dispatchUpdateTask(ctx, aggID, userID, payload)
+		patch, err := payload.taskUpdate()
+		if err != nil {
+			return err
+		}
+		return h.cmds.UpdateTask(ctx, aggID, userID, patch)
 
 	case OpCompleteTask:
 		return h.cmds.CompleteTask(ctx, aggID, userID, domain.CompleteTask{CompletedAt: time.Now().UTC()})
@@ -369,62 +367,47 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 	}
 }
 
-func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid.UUID, payload syncData) error {
-	data := payload.text
-	var patch domain.UpdateTask
-	var dueDate *time.Time
-	if v := data["due_date"]; v != "" {
-		t, err := time.Parse(time.DateOnly, v)
-		if err != nil {
-			return fmt.Errorf("sync: invalid due_date: %w", err)
-		}
-		dueDate = &t
-	}
-	var moveListID *uuid.UUID
-	if v := data["list_id"]; v != "" {
-		lid, err := uuid.Parse(v)
-		if err != nil {
-			return fmt.Errorf("sync: invalid list_id: %w", err)
-		}
-		moveListID = &lid
-	}
-
-	if title, ok := data["title"]; ok {
-		patch.Title = &domain.UpdateTaskTitle{Title: title}
-	}
-	if desc, ok := data["description"]; ok {
-		patch.Description = &domain.UpdateTaskDescription{Description: desc}
-	}
-	if payload.priority != nil {
-		patch.Priority = &domain.UpdateTaskPriority{Priority: *payload.priority}
-	}
-	if _, ok := data["due_date"]; ok {
-		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
-	}
-	if dueTime, ok := data["due_time"]; ok {
-		patch.DueTime = &domain.UpdateTaskDueTime{}
-		if dueTime != "" {
-			patch.DueTime.DueTime = &dueTime
-		}
-	}
-	if rule, ok := data["recurrence_rule"]; ok {
-		patch.Recurrence = &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(rule)}
-	}
-	if _, moving := data["list_id"]; moving {
-		pos := data["position"]
-		if pos == "" {
-			pos = defaultMovePosition()
-		}
-		patch.Move = &domain.MoveTask{ListID: moveListID, Position: pos}
-	} else if pos := data["position"]; pos != "" {
-		patch.Reorder = &domain.ReorderTask{Position: pos}
-	}
-	return h.cmds.UpdateTask(ctx, aggID, userID, patch)
-}
-
 type syncData struct {
 	text     map[string]string
 	priority *domain.Priority
+}
+
+func (d syncData) optionalText(key string) *string {
+	value, ok := d.text[key]
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func (d syncData) listID() (*uuid.UUID, error) {
+	value := d.text["list_id"]
+	if value == "" {
+		return nil, nil
+	}
+	id, err := uuid.Parse(value)
+	if err != nil {
+		return nil, fmt.Errorf("sync: invalid list_id: %w", err)
+	}
+	return &id, nil
+}
+
+func (d syncData) taskUpdate() (domain.UpdateTask, error) {
+	listID, err := d.listID()
+	if err != nil {
+		return domain.UpdateTask{}, err
+	}
+	_, listProvided := d.text["list_id"]
+	return taskUpdateCommand(UpdateTaskRequest{
+		Title:          d.optionalText("title"),
+		Description:    d.optionalText("description"),
+		Priority:       (*int)(d.priority),
+		DueDate:        d.optionalText("due_date"),
+		DueTime:        d.optionalText("due_time"),
+		RecurrenceRule: d.optionalText("recurrence_rule"),
+		ListId:         listID,
+		Position:       d.optionalText("position"),
+	}, listProvided)
 }
 
 // Decode each operation separately so a bad field fails just that edit.
