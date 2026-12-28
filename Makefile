@@ -20,10 +20,16 @@ test: ## Run all Go tests
 test-verbose: ## Run all Go tests with verbose output
 	cd api && go test ./... -race -count=1 -v
 
-test-integration: ## Run integration tests (requires running Postgres)
-	cd api && go test -tags integration ./... -race -count=1 -v
+# Check both targets before a database-only package can truncate any tables.
+.PHONY: check-integration-env
+check-integration-env:
+	$(if $(strip $(value TEST_DATABASE_URL)),,$(error Set TEST_DATABASE_URL to a disposable PostgreSQL database))
+	$(if $(strip $(value TEST_RABBITMQ_URL)),,$(error Set TEST_RABBITMQ_URL to a disposable RabbitMQ instance))
 
-test-fullstack: ## Run full-stack integration tests (requires Postgres + RabbitMQ)
+test-integration: check-integration-env ## Run all integration tests with disposable PostgreSQL and RabbitMQ
+	cd api && go test -tags integration ./... -race -count=1 -p=1 -v
+
+test-fullstack: check-integration-env ## Run the full-stack package with disposable PostgreSQL and RabbitMQ
 	cd api && go test -tags integration ./internal/integration/ -race -count=1 -v
 
 lint: ## Run golangci-lint

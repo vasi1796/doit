@@ -8,7 +8,6 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -22,6 +21,7 @@ import (
 	"github.com/vasi1796/doit/internal/outbox"
 	"github.com/vasi1796/doit/internal/projection"
 	"github.com/vasi1796/doit/internal/recurring"
+	"github.com/vasi1796/doit/internal/testenv"
 )
 
 // testHarness bundles all components needed for full-stack integration tests.
@@ -40,14 +40,8 @@ type testHarness struct {
 func setupHarness(t *testing.T) *testHarness {
 	t.Helper()
 
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://doit:changeme@localhost:5432/doit?sslmode=disable"
-	}
-	rabbitURL := os.Getenv("TEST_RABBITMQ_URL")
-	if rabbitURL == "" {
-		rabbitURL = "amqp://doit:changeme@localhost:5672/"
-	}
+	dbURL := testenv.Require(t, "TEST_DATABASE_URL")
+	rabbitURL := testenv.Require(t, "TEST_RABBITMQ_URL")
 
 	logger := zerolog.Nop()
 	ctx := context.Background()

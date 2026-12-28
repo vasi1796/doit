@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"testing"
 	"time"
 
@@ -14,15 +13,14 @@ import (
 	"github.com/rs/zerolog"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"github.com/vasi1796/doit/internal/testenv"
 )
 
 // testPool creates a connection pool and truncates reminder-related tables.
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://doit:changeme@localhost:5432/doit?sslmode=disable"
-	}
+	dbURL := testenv.Require(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
