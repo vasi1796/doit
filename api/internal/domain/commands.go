@@ -163,3 +163,16 @@ type UpdateLabel struct {
 	Colour   *string
 	Position *string
 }
+
+// UpdateTask groups the provided fields. A nil command leaves a field untouched,
+// while a present command with a nil value explicitly clears it.
+type UpdateTask struct {
+	Title       *UpdateTaskTitle
+	Description *UpdateTaskDescription
+	Priority    *UpdateTaskPriority
+	DueDate     *UpdateTaskDueDate
+	DueTime     *UpdateTaskDueTime
+	Recurrence  *UpdateTaskRecurrence
+	Move        *MoveTask
+	Reorder     *ReorderTask
+}

@@ -19,22 +19,16 @@ import (
 // TaskCommander is the interface the task handler needs from the domain.
 type TaskCommander interface {
 	CreateTask(ctx context.Context, cmd domain.CreateTask) error
+	UpdateTask(ctx context.Context, id, userID uuid.UUID, cmd domain.UpdateTask) error
 	CompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CompleteTask) error
 	UncompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UncompleteTask) error
 	DeleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.DeleteTask) error
 	RestoreTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RestoreTask) error
-	MoveTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.MoveTask) error
-	UpdateTaskDescription(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDescription) error
-	UpdateTaskTitle(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskTitle) error
-	UpdateTaskPriority(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskPriority) error
-	UpdateTaskDueDate(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDueDate) error
-	UpdateTaskDueTime(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDueTime) error
 	AddLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.AddLabel) error
 	RemoveLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RemoveLabel) error
 	CreateSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CreateSubtask) error
 	CompleteSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CompleteSubtask) error
 	UncompleteSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UncompleteSubtask) error
-	UpdateTaskRecurrence(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskRecurrence) error
 	UpdateSubtaskTitle(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateSubtaskTitle) error
 }
 
@@ -115,21 +109,15 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	// Collect commands to dispatch from non-nil fields
-	type cmdFn func() error
-	var updates []cmdFn
-
+	var patch domain.UpdateTask
 	if req.Title != nil {
-		v := *req.Title
-		updates = append(updates, func() error { return h.cmds.UpdateTaskTitle(ctx, taskID, userID, domain.UpdateTaskTitle{Title: v}) })
+		patch.Title = &domain.UpdateTaskTitle{Title: *req.Title}
 	}
 	if req.Description != nil {
-		v := *req.Description
-		updates = append(updates, func() error { return h.cmds.UpdateTaskDescription(ctx, taskID, userID, domain.UpdateTaskDescription{Description: v}) })
+		patch.Description = &domain.UpdateTaskDescription{Description: *req.Description}
 	}
 	if req.Priority != nil {
-		v := *req.Priority
-		updates = append(updates, func() error { return h.cmds.UpdateTaskPriority(ctx, taskID, userID, domain.UpdateTaskPriority{Priority: domain.Priority(v)}) })
+		patch.Priority = &domain.UpdateTaskPriority{Priority: domain.Priority(*req.Priority)}
 	}
 	if req.DueDate != nil {
 		var dueDate *time.Time
@@ -141,27 +129,23 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 			dueDate = &parsed
 		}
-		updates = append(updates, func() error { return h.cmds.UpdateTaskDueDate(ctx, taskID, userID, domain.UpdateTaskDueDate{DueDate: dueDate}) })
+		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
 	}
 	if req.DueTime != nil {
-		v := req.DueTime
-		updates = append(updates, func() error { return h.cmds.UpdateTaskDueTime(ctx, taskID, userID, domain.UpdateTaskDueTime{DueTime: v}) })
-	}
-	if req.RecurrenceRule != nil {
-		v := *req.RecurrenceRule
-		updates = append(updates, func() error { return h.cmds.UpdateTaskRecurrence(ctx, taskID, userID, domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(v)}) })
-	}
-	if req.ListId != nil && req.Position != nil {
-		lid, pos := *req.ListId, *req.Position
-		updates = append(updates, func() error { return h.cmds.MoveTask(ctx, taskID, userID, domain.MoveTask{ListID: &lid, Position: pos}) })
-	}
-
-	for _, fn := range updates {
-		if mapDomainError(w, h.logger, fn()) {
-			return
+		patch.DueTime = &domain.UpdateTaskDueTime{}
+		if *req.DueTime != "" {
+			patch.DueTime.DueTime = req.DueTime
 		}
 	}
-
+	if req.RecurrenceRule != nil {
+		patch.Recurrence = &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(*req.RecurrenceRule)}
+	}
+	if req.ListId != nil && req.Position != nil {
+		patch.Move = &domain.MoveTask{ListID: req.ListId, Position: *req.Position}
+	}
+	if mapDomainError(w, h.logger, h.cmds.UpdateTask(ctx, taskID, userID, patch)) {
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

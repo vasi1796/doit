@@ -17,6 +17,8 @@ export interface TaskLabel {
 /** Queued operation awaiting sync to the server. */
 export interface SyncOp {
   id?: number
+  operationId?: string // Assigned before first upload, including legacy rows.
+  failure?: 'rejected' | 'too-large'
   operationType: string
   aggregateId: string
   data: string

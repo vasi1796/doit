@@ -15,7 +15,6 @@ import (
 
 	"github.com/vasi1796/doit/internal/auth"
 	"github.com/vasi1796/doit/internal/handler"
-	"github.com/vasi1796/doit/internal/projection"
 )
 
 func TestListLabelEditFlow(t *testing.T) {
@@ -24,9 +23,7 @@ func TestListLabelEditFlow(t *testing.T) {
 	// lists/labels read models reflect the edits.
 	h := setupHarness(t)
 	ctx := context.Background()
-
-	snapWriter := projection.NewSnapshotWriter(h.pool, h.logger)
-	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, snapWriter, h.pool, h.logger)
+	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, h.pool, h.logger)
 
 	listID := uuid.New()
 	labelID := uuid.New()

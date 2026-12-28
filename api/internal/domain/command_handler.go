@@ -37,8 +37,19 @@ func NewCommandHandler(store EventStore, pool TxBeginner, clock *hlc.Clock) *Com
 	return &CommandHandler{store: store, pool: pool, clock: clock}
 }
 
+type syncEventKey struct{}
+
+// WithSyncEventID binds a retried operation to the first event of its atomic
+// append. The events primary key arbitrates even simultaneous deliveries.
+func WithSyncEventID(ctx context.Context, id uuid.UUID) context.Context {
+	return context.WithValue(ctx, syncEventKey{}, id)
+}
+
 // appendWithOutbox atomically appends events and creates outbox rows in a single transaction.
 func (h *CommandHandler) appendWithOutbox(ctx context.Context, events []eventstore.Event) error {
+	if id, ok := ctx.Value(syncEventKey{}).(uuid.UUID); ok && len(events) > 0 {
+		events[0].ID = id
+	}
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -437,4 +448,74 @@ func (h *CommandHandler) loadListAggregate(ctx context.Context, id uuid.UUID, us
 
 func (h *CommandHandler) loadLabelAggregate(ctx context.Context, id uuid.UUID, userID uuid.UUID) (*LabelAggregate, error) {
 	return loadAggregate(ctx, h, id, userID, NewLabelAggregate, ErrLabelNotFound)
+}
+
+// UpdateTask loads once and appends the entire patch and outbox together.
+// The aggregate assigns consecutive versions as the fields are validated.
+func (h *CommandHandler) UpdateTask(ctx context.Context, id, userID uuid.UUID, cmd UpdateTask) error {
+	if cmd == (UpdateTask{}) {
+		return nil
+	}
+	agg, err := h.loadTaskAggregate(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	var events []eventstore.Event
+	if cmd.Title != nil {
+		part, err := agg.HandleUpdateTitle(*cmd.Title, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.Description != nil {
+		part, err := agg.HandleUpdateDescription(*cmd.Description, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.Priority != nil {
+		part, err := agg.HandleUpdatePriority(*cmd.Priority, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.DueDate != nil {
+		part, err := agg.HandleUpdateDueDate(*cmd.DueDate, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.DueTime != nil {
+		part, err := agg.HandleUpdateDueTime(*cmd.DueTime, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.Recurrence != nil {
+		part, err := agg.HandleUpdateRecurrence(*cmd.Recurrence, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.Move != nil {
+		part, err := agg.HandleMove(*cmd.Move, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	if cmd.Reorder != nil {
+		part, err := agg.HandleReorder(*cmd.Reorder, h.clock.Now())
+		if err != nil {
+			return err
+		}
+		events = append(events, part...)
+	}
+	return h.appendWithOutbox(ctx, events)
 }

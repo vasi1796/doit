@@ -36,26 +36,6 @@ func (m *mockTaskCommander) DeleteTask(_ context.Context, _ uuid.UUID, _ uuid.UU
 	m.lastCmd = cmd
 	return m.err
 }
-func (m *mockTaskCommander) MoveTask(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.MoveTask) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskDescription(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskDescription) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskTitle(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskTitle) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskPriority(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskPriority) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskDueDate(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskDueDate) error {
-	m.lastCmd = cmd
-	return m.err
-}
 func (m *mockTaskCommander) AddLabel(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.AddLabel) error {
 	m.lastCmd = cmd
 	return m.err
@@ -73,14 +53,6 @@ func (m *mockTaskCommander) CompleteSubtask(_ context.Context, _ uuid.UUID, _ uu
 	return m.err
 }
 func (m *mockTaskCommander) RestoreTask(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.RestoreTask) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskRecurrence(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskRecurrence) error {
-	m.lastCmd = cmd
-	return m.err
-}
-func (m *mockTaskCommander) UpdateTaskDueTime(_ context.Context, _ uuid.UUID, _ uuid.UUID, cmd domain.UpdateTaskDueTime) error {
 	m.lastCmd = cmd
 	return m.err
 }
@@ -406,3 +378,7 @@ func TestTaskHandlerCreateSubtask(t *testing.T) {
 	}
 }
 
+func (m *mockTaskCommander) UpdateTask(_ context.Context, _, _ uuid.UUID, cmd domain.UpdateTask) error {
+	m.lastCmd = cmd
+	return m.err
+}

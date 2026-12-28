@@ -10,11 +10,12 @@ const { bulkDeleteSpy, cursorPutSpy, queuedOps } = vi.hoisted(() => ({
 
 vi.mock('../db/database', () => ({
   db: {
+    transaction: (_mode: string, _table: unknown, run: () => unknown) => run(),
     syncQueue: {
       orderBy: () => ({ toArray: async () => queuedOps }),
       bulkDelete: bulkDeleteSpy,
       get: async (id: number) => queuedOps.find((op) => op.id === id),
-      update: async () => {},
+      update: async (id: number, changes: object) => Object.assign(queuedOps.find(op => op.id === id)!, changes),
     },
     syncState: {
       get: async () => undefined,
@@ -196,7 +197,7 @@ describe('cursor persistence', () => {
 })
 
 describe('retry expiry', () => {
-  it('discarding an op past max retries surfaces a notification', async () => {
+  it('a rejected change stays available for manual recovery', async () => {
     queuedOps.push({
       id: 1, operationType: 'UpdateTask', aggregateId: 'a', data: '{}',
       hlcTime: 1, hlcCounter: 0, createdAt: 1, retryCount: 5,
@@ -210,8 +211,9 @@ describe('retry expiry', () => {
     fetchResolvers[0]({ ok: true, status: 200, json: async () => ({ failed_ops: [0] }) })
     await run
 
-    expect(bulkDeleteSpy).toHaveBeenCalledWith([1])
-    expect(notify).toHaveBeenCalledWith('An offline change could not be synced and was discarded')
+    expect(bulkDeleteSpy).toHaveBeenCalledWith([])
+    expect(queuedOps[0].failure).toBe('rejected')
+    expect(notify).toHaveBeenCalledWith('An offline change needs attention')
   })
 })
 
@@ -262,4 +264,46 @@ describe('WebSocket ping handling', () => {
       }
     })
   }
+})
+
+describe('offline uploads', () => {
+  function queue(id: number, description: string) {
+    queuedOps.push({
+      id, operationType: 'UpdateTask', aggregateId: String(id), data: JSON.stringify({ description }),
+      hlcTime: 1, hlcCounter: id, createdAt: 1,
+    })
+  }
+
+  it('splits by UTF-8 byte length and pulls once after the final batch', async () => {
+    queue(1, '£'.repeat(300_000))
+    queue(2, '£'.repeat(300_000))
+    fetchMock.mockResolvedValue(okResponse)
+    await new SyncEngine().sync()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [i, [, request]] of fetchMock.mock.calls.entries()) {
+      expect(new TextEncoder().encode(request.body).length).toBeLessThan(1024 * 1024)
+      const body = JSON.parse(request.body)
+      expect(body.operations.map((op: { aggregate_id: string }) => op.aggregate_id)).toEqual([String(i + 1)])
+      expect(!!body.cursor).toBe(i === 1)
+    }
+  })
+
+  it('persists the same operation ID across a lost response and engine restart', async () => {
+    queue(1, 'Notes')
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 502 }).mockResolvedValueOnce(okResponse)
+    await new SyncEngine().sync()
+    await new SyncEngine().sync()
+    const ids = fetchMock.mock.calls.map(([, request]) => JSON.parse(request.body).operations[0].operation_id)
+    expect(ids[0]).toBeTruthy()
+    expect(ids).toEqual([queuedOps[0].operationId, queuedOps[0].operationId])
+  })
+
+  it('retains an oversized change without blocking other tasks', async () => {
+    queue(1, '£'.repeat(600_000))
+    queue(2, 'Small')
+    fetchMock.mockResolvedValue(okResponse)
+    await new SyncEngine().sync()
+    expect(queuedOps[0].failure).toBe('too-large')
+    expect(bulkDeleteSpy).toHaveBeenCalledWith([2])
+  })
 })

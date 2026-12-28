@@ -16,7 +16,6 @@ import (
 	"github.com/vasi1796/doit/internal/auth"
 	"github.com/vasi1796/doit/internal/domain"
 	"github.com/vasi1796/doit/internal/handler"
-	"github.com/vasi1796/doit/internal/projection"
 )
 
 func TestReorderTaskSyncsPosition(t *testing.T) {
@@ -62,8 +61,7 @@ func TestReorderTaskSyncsPosition(t *testing.T) {
 	}
 
 	// Sync a position-only update for task1 (reorder it after task2)
-	snapWriter := projection.NewSnapshotWriter(h.pool, h.logger)
-	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, snapWriter, h.pool, h.logger)
+	syncHandler := handler.NewSyncHandler(h.cmdHandler, h.store, h.clock, h.pool, h.logger)
 
 	reqBody := map[string]any{
 		"operations": []map[string]any{

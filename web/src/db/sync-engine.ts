@@ -1,15 +1,45 @@
-import { db } from './database'
+import { uuid } from './uuid'
+import { db, type SyncOp } from './database'
 import { mergeRemoteEvents } from './merge-events'
 import { redirectToLogin } from '../api/http'
 
 const BASE_INTERVAL = 30_000     // 30 seconds
 const MAX_INTERVAL = 300_000     // 5 minutes
 const JITTER_RANGE = 5_000       // ±5 seconds
-const MAX_RETRIES = 5            // server rejections before an op is discarded
+const MAX_RETRIES = 5            // server rejections before manual recovery
 
 // WebSocket reconnection
 const WS_BASE_DELAY = 1_000     // 1 second
 const WS_MAX_DELAY = 30_000     // 30 seconds
+
+// Reserve room for the request envelope and cursor under the API's 1 MiB cap.
+const UPLOAD_BYTES = 1024 * 1024 - 512
+const encoder = new TextEncoder()
+
+function toWire(op: SyncOp) {
+  return {
+    operation_id: op.operationId,
+    type: op.operationType,
+    aggregate_id: op.aggregateId,
+    data: JSON.parse(op.data),
+    hlc_time: op.hlcTime,
+    hlc_counter: op.hlcCounter,
+  }
+}
+
+// Serialise legacy ID assignment across tabs before any requests can leave.
+async function pendingOperations() {
+  return db.transaction('rw', db.syncQueue, async () => {
+    const pending = await db.syncQueue.orderBy('id').toArray()
+    for (const op of pending) {
+      if (!op.operationId && op.id) {
+        op.operationId = uuid()
+        await db.syncQueue.update(op.id, { operationId: op.operationId })
+      }
+    }
+    return pending
+  })
+}
 
 /**
  * SyncEngine handles push (queue flush) and pull (remote event merge).
@@ -98,124 +128,30 @@ export class SyncEngine {
     window.dispatchEvent(new Event('sync:start'))
 
     try {
-      const ops = await db.syncQueue.orderBy('createdAt').toArray()
-      const cursor = await db.syncState.get('cursor')
-
-      const body = {
-        operations: ops.map((op) => ({
-          type: op.operationType,
-          aggregate_id: op.aggregateId,
-          data: JSON.parse(op.data),
-          hlc_time: op.hlcTime,
-          hlc_counter: op.hlcCounter,
-        })),
-        // First pull after seeding or upgrading also repairs missed creates.
-        cursor: cursor?.eventCursor
-          ? { hlc_time: cursor.hlcTime, hlc_counter: cursor.hlcCounter }
-          : { hlc_time: 0, hlc_counter: 0 },
-      }
-
-      const res = await fetch('/api/v1/sync', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-
-      if (this.halted) {
-        // Halted mid-flight (sign-out): any database write past this point
-        // would recreate the wiped database via Dexie's auto-open.
-        return
-      }
-
-      if (res.status === 401) {
-        // Session expired: stop flushing under a dead session. Local data and
-        // the queue survive — the boot owner check decides whether they are
-        // kept (same user re-login) or wiped (different account).
-        this.halt()
-        redirectToLogin()
-        return
-      }
-
-      if (!res.ok) {
-        const body = await res.text().catch(() => '(unreadable)')
-        console.warn(`sync: HTTP ${res.status} — ${body}`)
-        this.increaseBackoff()
-        return
-      }
-
-      const result = await res.json()
-      if (this.halted) return
-
-      const failedIndices = new Set<number>(result.failed_ops ?? [])
-
-      const successOpIds: number[] = []
-      const failedOps: { id: number; index: number }[] = []
-
-      for (let i = 0; i < ops.length; i++) {
-        const opId = ops[i].id
-        if (!opId) continue
-        if (failedIndices.has(i)) {
-          failedOps.push({ id: opId, index: i })
-        } else {
-          successOpIds.push(opId)
+      const pending = await pendingOperations()
+      const blocked = new Set<string>()
+      let ops: SyncOp[] = []
+      let bytes = 0
+      for (const op of pending) {
+        if (this.halted) return
+        if (op.failure) blocked.add(op.aggregateId)
+        if (blocked.has(op.aggregateId)) continue
+        const size = encoder.encode(JSON.stringify(toWire(op))).length + 1
+        if (size > UPLOAD_BYTES) {
+          await db.syncQueue.update(op.id!, { failure: 'too-large' })
+          blocked.add(op.aggregateId)
+          continue
         }
-      }
-
-      await db.syncQueue.bulkDelete(successOpIds)
-
-      if (failedOps.length > 0) {
-        console.warn(`sync: ${failedOps.length} operation(s) failed, will retry`)
-        const expiredIds: number[] = []
-        for (const { id } of failedOps) {
-          const op = await db.syncQueue.get(id)
-          if (!op) continue
-          const newRetryCount = (op.retryCount ?? 0) + 1
-          if (newRetryCount > MAX_RETRIES) {
-            console.error(`sync: operation ${id} (${op.operationType} on ${op.aggregateId}) exceeded ${MAX_RETRIES} retries, discarding`)
-            expiredIds.push(id)
-          } else {
-            await db.syncQueue.update(id, { retryCount: newRetryCount })
-          }
+        if (bytes + size > UPLOAD_BYTES) {
+          if (!await this.sendBatch(ops, blocked, false)) return
+          bytes = 0
+          ops = []
+          if (blocked.has(op.aggregateId)) continue
         }
-        if (expiredIds.length > 0) {
-          await db.syncQueue.bulkDelete(expiredIds)
-          this.notify?.(
-            expiredIds.length === 1
-              ? 'An offline change could not be synced and was discarded'
-              : `${expiredIds.length} offline changes could not be synced and were discarded`,
-          )
-        }
+        ops.push(op)
+        bytes += size
       }
-
-      // An empty pull (including a server-side read failure) cannot
-      // confirm that a legacy cursor has been repaired.
-      if (!result.events?.length || this.halted) {
-        this.resetBackoff()
-        return
-      }
-
-      if (!await mergeRemoteEvents(result.events, cursor)) {
-        // Retry the whole batch from the same cursor on the next pull.
-        if (!this.mergeFailureNotified) {
-          this.mergeFailureNotified = true
-          this.notify?.('Some changes from another device could not be applied — retrying')
-        }
-        this.increaseBackoff()
-        return
-      }
-      this.mergeFailureNotified = false
-
-      if (result.cursor && !this.halted) {
-        await db.syncState.put({
-          key: 'cursor',
-          eventCursor: true,
-          hlcTime: result.cursor.hlc_time,
-          hlcCounter: result.cursor.hlc_counter,
-        })
-      }
-
-      this.resetBackoff()
+      await this.sendBatch(ops, blocked, true)
     } catch (err) {
       console.warn('sync: poll failed', err)
       this.increaseBackoff()
@@ -227,6 +163,101 @@ export class SyncEngine {
         if (!this.stopped && !this.halted) void this.sync()
       }
     }
+  }
+
+  private async sendBatch(ops: SyncOp[], blocked: Set<string>, pull: boolean) {
+    if (this.halted) return
+    const cursor = await db.syncState.get('cursor')
+    const body = {
+      operations: ops.map(toWire),
+      // First pull after seeding or upgrading also repairs missed creates.
+      cursor: !pull ? undefined : cursor?.eventCursor
+        ? { hlc_time: cursor.hlcTime, hlc_counter: cursor.hlcCounter }
+        : { hlc_time: 0, hlc_counter: 0 },
+    }
+
+    const res = await fetch('/api/v1/sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+    if (this.halted) {
+      // Halted mid-flight (sign-out): any database write past this point
+      // would recreate the wiped database via Dexie's auto-open.
+      return
+    }
+
+    if (res.status === 401) {
+      // Session expired: stop flushing under a dead session. Local data and
+      // the queue survive — the boot owner check decides whether they are
+      // kept (same user re-login) or wiped (different account).
+      this.halt()
+      redirectToLogin()
+      return
+    }
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '(unreadable)')
+      console.warn(`sync: HTTP ${res.status} — ${body}`)
+      this.increaseBackoff()
+      return
+    }
+
+    const result = await res.json()
+    if (this.halted) return
+
+    const failedIndices = new Set<number>(result.failed_ops ?? [])
+
+    const successOpIds: number[] = []
+    for (const [i, op] of ops.entries()) {
+      if (this.halted) return
+      if (!op.id) continue
+      if (!failedIndices.has(i)) {
+        successOpIds.push(op.id)
+        continue
+      }
+      // Leave dependent edits behind the failed operation in queue order.
+      if (blocked.has(op.aggregateId)) continue
+      blocked.add(op.aggregateId)
+      const retryCount = (op.retryCount ?? 0) + 1
+      const failure = retryCount > MAX_RETRIES ? 'rejected' : undefined
+      await db.syncQueue.update(op.id, { retryCount, failure })
+      if (failure) this.notify?.('An offline change needs attention')
+    }
+    if (this.halted) return
+    await db.syncQueue.bulkDelete(successOpIds)
+    if (!pull) return true
+
+    // An empty pull (including a server-side read failure) cannot
+    // confirm that a legacy cursor has been repaired.
+    if (!result.events?.length || this.halted) {
+      this.resetBackoff()
+      return
+    }
+
+    if (!await mergeRemoteEvents(result.events, cursor)) {
+      // Retry the whole batch from the same cursor on the next pull.
+      if (!this.mergeFailureNotified) {
+        this.mergeFailureNotified = true
+        this.notify?.('Some changes from another device could not be applied — retrying')
+      }
+      this.increaseBackoff()
+      return
+    }
+    this.mergeFailureNotified = false
+
+    if (result.cursor && !this.halted) {
+      await db.syncState.put({
+        key: 'cursor',
+        eventCursor: true,
+        hlcTime: result.cursor.hlc_time,
+        hlcCounter: result.cursor.hlc_counter,
+      })
+    }
+
+    this.resetBackoff()
   }
 
   /** Trigger a sync soon after a local write. Debounces rapid writes. */

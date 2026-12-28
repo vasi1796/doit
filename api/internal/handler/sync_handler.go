@@ -19,18 +19,11 @@ import (
 // SyncCommander is the interface the sync handler needs from the domain command layer.
 type SyncCommander interface {
 	CreateTask(ctx context.Context, cmd domain.CreateTask) error
+	UpdateTask(ctx context.Context, id, userID uuid.UUID, cmd domain.UpdateTask) error
 	CompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CompleteTask) error
 	UncompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UncompleteTask) error
 	DeleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.DeleteTask) error
 	RestoreTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RestoreTask) error
-	MoveTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.MoveTask) error
-	ReorderTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.ReorderTask) error
-	UpdateTaskTitle(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskTitle) error
-	UpdateTaskDescription(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDescription) error
-	UpdateTaskPriority(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskPriority) error
-	UpdateTaskDueDate(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDueDate) error
-	UpdateTaskDueTime(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskDueTime) error
-	UpdateTaskRecurrence(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateTaskRecurrence) error
 	AddLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.AddLabel) error
 	RemoveLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RemoveLabel) error
 	CreateSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CreateSubtask) error
@@ -54,13 +47,6 @@ type SyncEventLoader interface {
 type SyncClock interface {
 	Now() hlc.Timestamp
 	Update(remote hlc.Timestamp) hlc.Timestamp
-}
-
-// SyncSnapshotWriter is the interface the sync handler needs from the projection layer.
-type SyncSnapshotWriter interface {
-	SaveTaskSnapshot(ctx context.Context, taskID, userID uuid.UUID) error
-	SaveListSnapshot(ctx context.Context, listID, userID uuid.UUID) error
-	SaveLabelSnapshot(ctx context.Context, labelID, userID uuid.UUID) error
 }
 
 // Sync operation type constants.
@@ -87,16 +73,16 @@ const (
 
 // SyncHandler processes batched sync operations from clients.
 type SyncHandler struct {
-	cmds      SyncCommander
-	store     SyncEventLoader
-	clock     SyncClock
-	snapshots SyncSnapshotWriter
-	pool      *pgxpool.Pool
-	logger    zerolog.Logger
+	cmds  SyncCommander
+	store SyncEventLoader
+	clock SyncClock
+
+	pool   *pgxpool.Pool
+	logger zerolog.Logger
 }
 
-func NewSyncHandler(cmds SyncCommander, store SyncEventLoader, clock SyncClock, snapshots SyncSnapshotWriter, pool *pgxpool.Pool, logger zerolog.Logger) *SyncHandler {
-	return &SyncHandler{cmds: cmds, store: store, clock: clock, snapshots: snapshots, pool: pool, logger: logger}
+func NewSyncHandler(cmds SyncCommander, store SyncEventLoader, clock SyncClock, pool *pgxpool.Pool, logger zerolog.Logger) *SyncHandler {
+	return &SyncHandler{cmds: cmds, store: store, clock: clock, pool: pool, logger: logger}
 }
 
 type syncRequest struct {
@@ -105,6 +91,7 @@ type syncRequest struct {
 }
 
 type syncOperation struct {
+	OperationID *uuid.UUID     `json:"operation_id,omitempty"`
 	Type        string         `json:"type"`
 	AggregateID string         `json:"aggregate_id"`
 	Data        map[string]any `json:"data"`
@@ -138,6 +125,7 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 	// Process each operation through the CommandHandler.
 	// Operations are processed sequentially to maintain ordering.
 	var failedOps []int
+	blocked := make(map[uuid.UUID]bool)
 	for i, op := range req.Operations {
 		// Update server HLC with client timestamp for causal ordering
 		clientHLC := hlc.Timestamp{
@@ -153,14 +141,17 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		if err := h.dispatchOp(r, userID, aggID, op); err != nil {
+		if op.OperationID != nil && blocked[aggID] {
+			failedOps = append(failedOps, i)
+			continue
+		}
+		if err := h.applyOperation(r, userID, aggID, op); err != nil {
+			blocked[aggID] = true
 			h.logger.Warn().Err(err).Str("type", op.Type).Str("aggregate_id", op.AggregateID).Msg("sync: operation failed, skipping")
 			failedOps = append(failedOps, i)
 			continue
 		}
 
-		// Save snapshot for the affected aggregate
-		h.saveSnapshot(r.Context(), op.Type, aggID, userID)
 	}
 
 	resp := syncResponse{Events: []eventstore.Event{}, FailedOps: failedOps}
@@ -185,6 +176,30 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, h.logger, http.StatusOK, resp)
+}
+
+// A lost response can cause a replay even after later edits or deletion.
+// Only acknowledge a failed retry if its first event committed for this user.
+func (h *SyncHandler) applyOperation(r *http.Request, userID, aggID uuid.UUID, op syncOperation) error {
+	if op.OperationID == nil {
+		return h.dispatchOp(r, userID, aggID, op)
+	}
+	if *op.OperationID == uuid.Nil {
+		return fmt.Errorf("sync: empty operation ID")
+	}
+	id := uuid.NewSHA1(userID, []byte(aggID.String()+":"+op.Type+":"+op.OperationID.String()))
+	err := h.dispatchOp(r.WithContext(domain.WithSyncEventID(r.Context(), id)), userID, aggID, op)
+	if err == nil {
+		return nil
+	}
+	var committed bool
+	if lookupErr := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM events WHERE id=$1 AND user_id=$2 AND aggregate_id=$3)`, id, userID, aggID).Scan(&committed); lookupErr != nil {
+		return fmt.Errorf("checking sync retry: %w", lookupErr)
+	}
+	if committed {
+		return nil
+	}
+	return err
 }
 
 func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op syncOperation) error {
@@ -355,9 +370,7 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 }
 
 func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid.UUID, data map[string]any) error {
-	// Parse every parseable field before dispatching any command: each field is
-	// a separate command, so failing midway would leave the op half-applied and
-	// the client's retries would replay the earlier fields at fresh HLCs.
+	var patch domain.UpdateTask
 	var dueDate *time.Time
 	if v, ok := data["due_date"]; ok && v != nil && v != "" {
 		t, err := time.Parse("2006-01-02", strVal(data, "due_date"))
@@ -376,28 +389,17 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 	}
 
 	if _, ok := data["title"]; ok {
-		title := strVal(data, "title")
-		if title != "" {
-			if err := h.cmds.UpdateTaskTitle(ctx, aggID, userID, domain.UpdateTaskTitle{Title: title}); err != nil {
-				return err
-			}
-		}
+		patch.Title = &domain.UpdateTaskTitle{Title: strVal(data, "title")}
 	}
 	if _, ok := data["description"]; ok {
 		desc := strVal(data, "description")
-		if err := h.cmds.UpdateTaskDescription(ctx, aggID, userID, domain.UpdateTaskDescription{Description: desc}); err != nil {
-			return err
-		}
+		patch.Description = &domain.UpdateTaskDescription{Description: desc}
 	}
 	if _, ok := data["priority"]; ok && data["priority"] != nil {
-		if err := h.cmds.UpdateTaskPriority(ctx, aggID, userID, domain.UpdateTaskPriority{Priority: domain.Priority(intVal(data, "priority"))}); err != nil {
-			return err
-		}
+		patch.Priority = &domain.UpdateTaskPriority{Priority: domain.Priority(intVal(data, "priority"))}
 	}
 	if _, ok := data["due_date"]; ok {
-		if err := h.cmds.UpdateTaskDueDate(ctx, aggID, userID, domain.UpdateTaskDueDate{DueDate: dueDate}); err != nil {
-			return err
-		}
+		patch.DueDate = &domain.UpdateTaskDueDate{DueDate: dueDate}
 	}
 	if _, ok := data["due_time"]; ok {
 		var dueTime *string
@@ -405,33 +407,25 @@ func (h *SyncHandler) dispatchUpdateTask(ctx context.Context, aggID, userID uuid
 			s := strVal(data, "due_time")
 			dueTime = &s
 		}
-		if err := h.cmds.UpdateTaskDueTime(ctx, aggID, userID, domain.UpdateTaskDueTime{DueTime: dueTime}); err != nil {
-			return err
-		}
+		patch.DueTime = &domain.UpdateTaskDueTime{DueTime: dueTime}
 	}
 	if _, ok := data["recurrence_rule"]; ok {
 		rule := strVal(data, "recurrence_rule")
-		if err := h.cmds.UpdateTaskRecurrence(ctx, aggID, userID, domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(rule)}); err != nil {
-			return err
-		}
+		patch.Recurrence = &domain.UpdateTaskRecurrence{RecurrenceRule: domain.RecurrenceRule(rule)}
 	}
 	if _, moving := data["list_id"]; moving {
 		pos := strVal(data, "position")
 		if pos == "" {
 			pos = strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
-		if err := h.cmds.MoveTask(ctx, aggID, userID, domain.MoveTask{ListID: moveListID, Position: pos}); err != nil {
-			return err
-		}
+		patch.Move = &domain.MoveTask{ListID: moveListID, Position: pos}
 	} else if _, ok := data["position"]; ok {
 		pos := strVal(data, "position")
 		if pos != "" {
-			if err := h.cmds.ReorderTask(ctx, aggID, userID, domain.ReorderTask{Position: pos}); err != nil {
-				return err
-			}
+			patch.Reorder = &domain.ReorderTask{Position: pos}
 		}
 	}
-	return nil
+	return h.cmds.UpdateTask(ctx, aggID, userID, patch)
 }
 
 func strVal(data map[string]any, key string) string {
@@ -453,24 +447,4 @@ func intVal(data map[string]any, key string) int {
 		}
 	}
 	return 0
-}
-
-func (h *SyncHandler) saveSnapshot(ctx context.Context, opType string, aggID, userID uuid.UUID) {
-	var err error
-	switch opType {
-	case OpCreateList, OpDeleteList, OpUpdateList:
-		err = h.snapshots.SaveListSnapshot(ctx, aggID, userID)
-	case OpCreateLabel, OpDeleteLabel, OpUpdateLabel:
-		err = h.snapshots.SaveLabelSnapshot(ctx, aggID, userID)
-	case OpCreateTask, OpUpdateTask, OpCompleteTask, OpUncompleteTask,
-		OpDeleteTask, OpRestoreTask, OpAddLabel, OpRemoveLabel,
-		OpCreateSubtask, OpCompleteSubtask, OpUncompleteSubtask, OpUpdateSubtaskTitle:
-		err = h.snapshots.SaveTaskSnapshot(ctx, aggID, userID)
-	default:
-		h.logger.Warn().Str("type", opType).Msg("sync: unknown operation type for snapshot")
-		return
-	}
-	if err != nil {
-		h.logger.Warn().Err(err).Str("type", opType).Msg("sync: snapshot save failed")
-	}
 }
