@@ -1,350 +1,155 @@
-# AGENTS.md — DoIt Project Context for LLM Coding Agents
+# Engineering guide for DoIt
 
-> This file provides context for LLM coding agents (Claude Code, Codex, etc.)
-> working with the DoIt codebase. Keep under 500 lines.
+DoIt is a self-hosted, offline-first task manager for a small number of people
+using Safari on iPhone, iPad and Mac. A change should work across devices,
+including when one goes offline and catches up later.
 
----
+The Go API uses Chi, pgx and PostgreSQL. RabbitMQ connects it to the workers.
+The React PWA uses Vite, Dexie and CodeMirror. Caddy serves the built frontend
+and proxies the API. See the [design document](docs/design-document.md) for
+the original scope and [Compose](docker-compose.yml) for the running services.
 
-## Project Purpose
+## Working on a change
 
-DoIt is a personal, self-hosted task management Progressive Web App (PWA)
-targeting the Apple/Safari ecosystem exclusively. It is built for 1-3 users
-with Google SSO authentication.
+- Read the relevant [architecture decisions](docs/adr/) and trace the current
+  caller, implementation and tests. Check the status of each decision.
+- Keep each PR focused on one outcome. Branch from current `main`, use a
+  descriptive name such as `fix/task-reorder` and make conventional commits
+  such as `fix(web): preserve task order after reload`.
+- Prefer the simplest implementation that meets the requirement. Extract a
+  helper when it names a coherent operation or keeps a rule consistent across
+  callers. Explain non-obvious constraints in comments.
+- For a bug, capture the failing behaviour first. For a refactor, establish
+  what must stay the same. Use table-driven tests when cases share a setup
+  and assertion. A single scenario can be a standalone test.
+- Preserve unrelated work. Flag changes to data formats, public contracts or
+  access boundaries before implementing them. Obtain authorisation before
+  publishing, deploying or performing irreversible operations.
 
-Core design goals:
-- **Event-sourced architecture** as a learning vehicle and for full audit trail
-- **CRDT-based sync** for offline-first multi-device usage (Phase 2)
-- **Offline-first PWA** — the app must work without a network connection
-- **Self-hosted** — runs on a single server via Docker Compose
+## Follow a task through the system
 
----
+1. A React component calls [operations.ts](web/src/db/operations.ts). The
+   optimistic edit and its queued operation commit together in one Dexie
+   transaction. Hooks read task, list and label data from IndexedDB through
+   `useLiveQuery`. Keep transient UI state such as a draft in React.
+2. The [sync engine](web/src/db/sync-engine.ts) batches operations for
+   `POST /api/v1/sync`. Keep operation IDs stable on retry and retain failed
+   edits in queue order. A request during an active sync schedules another
+   pass. WebSocket messages prompt a pull. Polling covers missed messages.
+3. The [Go API](api/cmd/api/main.go) routes REST and sync requests through
+   handlers into the [domain](api/internal/domain/). Aggregates replay events,
+   validate commands and produce new events. The command handler writes
+   domain events and outbox rows in the same PostgreSQL transaction.
+4. The outbox poller publishes to RabbitMQ. The projection worker updates
+   read models asynchronously. The recurring worker creates the next task
+   with a deterministic ID. The relay sends a sync ping to the event's user.
+   Delivery can repeat, so workers and projections must be idempotent.
+5. The client [merges incoming events](web/src/db/merge-events.ts) in order.
+   Stage paged pulls and apply them atomically so the UI sees the final
+   state. Advance the cursor only after a successful merge. Preserve recovery
+   for existing databases, including older cursors and redelivered events.
 
-## Architecture Overview
+### Data integrity and access
 
-### Write Path (online — individual REST endpoints)
-```
-HTTP Request → Handler → CommandHandler(HLC) → Aggregate (validates + produces events)
-    → TX { EventStore.Append + Outbox.Insert } (single Postgres transaction)
-    → HTTP Response (immediate — projections are async)
-    ↓ (async, 200ms poll)
-Outbox Poller → RabbitMQ (topic exchange: doit.events, broker auto-reconnects with backoff)
-    → Projection Worker (doit.projections queue) → updates read model tables
-    → Recurring Worker (doit.recurring queue) → creates next occurrence on task completion
-    → WS Relay (API-side, exclusive auto-delete queue, binding "#")
-        → Hub sends {"type":"sync"} ping to the event's user → clients pull via /sync
-```
+- Change tasks, subtasks, lists and labels through domain commands. Leave
+  read model writes to projections and rebuilds. Preserve existing
+  [event types](api/internal/eventstore/event.go), [payloads](api/internal/domain/payloads.go)
+  and versions so historical events still replay.
+- Use the hybrid logical clock (HLC) for causal order. Wall-clock times such
+  as `completed_at` describe the action. Merge scalar fields independently
+  by HLC, treating a Markdown description as one value. Use fractional
+  positions for ordering and ordered add/remove events for label links.
+  See [ADR-002](docs/adr/002-crdt-strategy.md) and
+  [ADR-006](docs/adr/006-lww-for-markdown.md).
+- Scope user data to the authenticated account. Verify ownership of aggregates
+  and referenced entities before writing. Keep SQL parameterised. Validate
+  external input, including the difference between an absent field and an
+  explicit clear. Keep secrets, iCal feed tokens and personal data out of logs.
+- Preserve [account binding](web/src/db/ensure-owner.ts) and offline access.
+  An account switch must clear the previous account's data before sync starts.
+  Keep development login restricted to local development.
 
-### Write Path (offline-first — sync engine)
-```
-User action → db/operations.ts → IndexedDB write (instant)
-    → SyncOp queued in syncQueue table
-    → SyncEngine flushes on foreground/30s poll/WS sync ping (failed ops retry up to 5 times;
-      a sync requested mid-flight runs one trailing sync — never dropped)
-    → POST /api/v1/sync (batched operations)
-    → Server: CommandHandler processes batch → events appended
-    → Response: confirmation + remote events
-    → Client: merge-events.ts applies remote events to IndexedDB via per-field LWW
-    → useLiveQuery auto-re-renders
-```
+## Go
 
-### Read Path
-```
-useLiveQuery (Dexie.js) → IndexedDB → React component
-```
-All reads come from local IndexedDB. The API is never queried directly for reads
-(except during initial sync on app launch).
+- API binaries live in `api/cmd/`. See [handlers](api/internal/handler/) for
+  HTTP decoding, user scoping and response helpers, [eventstore](api/internal/eventstore/)
+  for persistence, and [projection](api/internal/projection/) for read models.
+  The deployment receiver and worker have their own Go module in `deploy/`.
+- Use `gofmt`. Define small interfaces at the point of use. Handle errors
+  explicitly, wrap them with context and preserve causes for callers.
+  Explain intentional best-effort handling. Use structured logs.
+- Follow existing names such as `HandleComplete` and `TaskCompleted`.
+  For changes to [OpenAPI](api/openapi.yaml), run `make generate` and review
+  both generated files. The [Makefile](Makefile) expects `~/go/bin/oapi-codegen`
+  and the web dependencies. Never edit `*.gen.go` or `*.gen.ts` by hand.
 
-**Key patterns:**
-- **Event Sourcing**: All state mutations produce events appended to the event store.
-  Read models are projections derived from events. Never update read models directly.
-- **CQRS**: Commands go through domain aggregates; queries hit read model tables directly.
-- **Transactional Outbox**: Events and outbox rows written in a single Postgres transaction.
-  Outbox poller publishes to RabbitMQ. Projections are async via workers.
-- **Offline-first**: Writes go to IndexedDB immediately, sync to server when online.
-- **Realtime as optimisation, polling as guarantee**: the WS channel carries only thin
-  `{"type":"sync"}` pings (no event payloads); clients respond by pulling through
-  /sync — the single state-transfer path. Missed pings are covered by the 30s poll.
-- **HLC timestamps**: Hybrid Logical Clocks provide causal ordering for CRDT merge. Tracked per field so concurrent edits to different fields are both preserved.
-- **CRDTs**: LWW-Register (scalars, per-field HLC), Fractional Indexing (ordering).
-- **Consumer-side interfaces**: Each package defines the interfaces it needs from its dependencies.
+## React and TypeScript
 
----
+- Use functional components, hooks and strict TypeScript. Validate untrusted
+  data before relying on its type. Keep persisted state in Dexie and use
+  context for shared UI concerns. Avoid duplicating the task store.
+- Use Tailwind, shared colours in [constants.ts](web/src/constants.ts) and
+  existing controls in [components/common](web/src/components/common/).
+  Reuse the custom picker popovers. Use toasts for feedback and offer Undo
+  for reversible destructive actions.
+- Support Safari and WebKit without relying on Background Sync. Provide
+  keyboard access, accessible names for controls, 44 × 44 px touch targets
+  and input text of at least 16 px to avoid iOS auto-zoom.
 
-## Tech Stack
+## Local development and verification
 
-### Backend
-- **Go 1.26+** — `api/go.mod`
-- **Chi v5** — HTTP router with middleware
-- **pgx v5 + pgxpool** — Postgres driver and connection pooling
-- **goose v3** — SQL migrations
-- **zerolog** — structured JSON logging
-- **golang-jwt/jwt v5** — JWT token creation/validation
-- **golang.org/x/oauth2** — Google OAuth 2.0
-- **go-chi/cors** — CORS middleware
-- **PostgreSQL 16** — event store + read models
+Use Go versions from [api/go.mod](api/go.mod) and [deploy/go.mod](deploy/go.mod),
+Node and npm as in [CI](.github/workflows/ci.yml), and Docker Compose.
+Configure a local environment using [.env.example](.env.example). Keep local
+settings out of Git. For the full stack run `docker compose up -d --build`
+in a development checkout. The API applies migrations on startup.
 
-### Frontend
-- **React 18** with **TypeScript** — `web/package.json`
-- **Vite** — build + dev server with API proxy
-- **Tailwind CSS v4** — utility-first styling
-- **React Router v7** — client-side routing
+For local development outside the full stack, start the dependencies with
+`docker compose up -d postgres rabbitmq`. Configure `DATABASE_URL` and
+`RABBITMQ_URL` for those services in each Go terminal. For local HTTP
+testing only, `DEV_MODE=true SECURE_COOKIES=false make run` starts the API
+with development login. Start the projection and recurring workers in
+separate terminals with `go run ./cmd/worker` and
+`go run ./cmd/worker-recurring` from `api/`. Run `make web-install` then
+`make web-dev` at the root. Vite proxies to the API on port 8080.
 
-### Infrastructure
-- **Docker Compose** — Postgres + Caddy + API
-- **Caddy** — reverse proxy, automatic TLS, static file serving
-- **GitHub Actions** — CI with unit + integration tests
+Run affected checks and the existing suites for the changed area.
 
----
+| Area | Commands from the repository root |
+| --- | --- |
+| API | `make vet`, `make test`, `make build` |
+| Frontend | `make web-lint`, `make web-test`, `make web-build` |
+| Generated web types | `cd web && npm run check:types` |
+| WebKit | `cd web && npm run test:e2e` |
+| Deployment module | `cd deploy && go vet ./... && go test ./... -race -count=1` |
+| Compose and Caddy | `./scripts/test-deploy-isolation.sh`, `./scripts/test-caddy-healthcheck.sh` |
 
-## Project Structure
+**Integration tests truncate tables.** Use a disposable PostgreSQL database
+and RabbitMQ instance with no other consumers. Export `TEST_DATABASE_URL` and
+`TEST_RABBITMQ_URL` for those instances. Verify both targets before migrating
+and running the packages serially as in CI.
 
-```
-doit/
-  api/                         # Go backend
-    cmd/
-      api/main.go              # Server: router, auth, domain stack wiring, auto-migrations
-      migrate/main.go          # Goose migration runner CLI (manual operations)
-      rebuild/main.go          # Projection rebuilder CLI (replays event log)
-    internal/
-      auth/                    # JWT (TokenService), Google OAuth, context helpers
-      config/                  # Env var loading → Config struct
-      domain/                  # Aggregates, commands, payloads, errors, CommandHandler
-      eventstore/              # Event struct, Store (Append/Load), sentinel errors
-      handler/                 # HTTP handlers: auth, task, list, label, iCal feed, response utils
-      middleware/              # JWT auth middleware (cookie-based)
-      projection/              # Projector: events → read model table updates
-      recurring/               # Next-occurrence creation for completed recurring tasks
-                               # (deterministic IDs, shared by worker + integration tests)
-    migrations/                # SQL files: 001–007, embedded via migrations/embed.go
-    Dockerfile
-    go.mod
-  web/                         # React frontend
-    src/
-      api/                     # Typed fetch client + TS interfaces
-      components/
-        common/                # DatePicker, TimePicker, PriorityPicker, RecurrencePicker,
-                               # ListSelect, LabelPicker, Toast, EmptyState,
-                               # MarkdownEditor, InlineMarkdown, InstallBanner,
-                               # SearchOverlay (Cmd+K global search),
-                               # CalendarFeedLink (iCal subscription),
-                               # ContextMenu + EditNameColourDialog (sidebar list/label
-                               # edit via long-press, right-click, or hover options)
-        layout/                # AppLayout (extracted hooks: useTaskCounts, useKeyboardShortcuts,
-                               # useMobileDrawer), Sidebar, BottomNav
-        tasks/                 # QuickAdd, TaskItem, TaskDetail, TaskList, TaskProperties,
-                               # SubtaskSection, LabelsSection
-      hooks/                   # useTasks, useLists, useLabels, useTaskDetail (Dexie liveQuery),
-                               # useLongPress (touch gesture for context menus)
-      pages/                   # Inbox, Today (with Overdue section), Upcoming, Matrix, Calendar, List, Label, Completed, Trash, Login
-      constants.ts             # Shared color palette, PRIORITY_COLORS
-    public/                    # PWA manifest, app icons
-    Dockerfile
-  deploy/                      # Deploy webhook sidecar
-    main.go                    # Standalone Go binary — HMAC-verified GitHub webhook
-    Dockerfile                 # docker:27-cli + git + webhook binary
-  docs/
-    adr/                       # Architecture Decision Records
-    diagrams/                  # Mermaid architecture diagrams
-    deployment.md              # Production deployment guide
-    design-document.md         # Full design spec
-  scripts/
-    backup.sh                  # Database backup with daily/weekly retention
-    deploy.sh                  # First-time deploy + health check convenience script
-  .github/workflows/ci.yml    # GitHub Actions CI (auto-updates Linux visual baselines)
-  docker-compose.yml           # Full stack: Postgres, RabbitMQ, API, workers, Caddy, web-build, deployer
-  Caddyfile                    # Reverse proxy, TLS, static assets, security headers
-  Makefile                     # Build commands
+```sh
+(
+  set -eu
+  : "${TEST_DATABASE_URL:?Set a disposable database URL}"
+  : "${TEST_RABBITMQ_URL:?Set a disposable broker URL}"
+  export TEST_DATABASE_URL TEST_RABBITMQ_URL
+  DATABASE_URL="$TEST_DATABASE_URL" make migrate
+  cd api
+  go test -tags integration ./... -race -count=1 -p=1
+)
 ```
 
----
+For UI changes, check desktop and mobile WebKit. Install the browser with
+`npx playwright install webkit` in `web/` if needed. Wait for observable
+state in Playwright. Keep retries disabled and review changes to the Linux
+visual baselines. Report which checks ran and any remaining gaps.
 
-## Code Conventions
+## Deployment
 
-### Go
-- **Table-driven tests** for all unit tests.
-- **Explicit error handling** — never use `panic()` for recoverable errors.
-  Always return and check errors.
-- **Interfaces defined by consumer** — consumers define the interfaces
-  they need; producers provide concrete implementations.
-- **Event naming**: past-tense PascalCase — `TaskCreated`, `TaskCompleted`, `LabelAdded`
-- **Aggregate handler naming**: `HandleCreate`, `HandleComplete`, `HandleDelete`, etc.
-
-### Frontend (React/TypeScript)
-- **Hooks + fetch** for Phase 1 data fetching (replaced by Dexie.js `useLiveQuery` in Phase 2).
-- **No state management libraries** — React Context only for layout-level shared data (lists, labels, counts).
-- **Custom pickers** — DatePicker (calendar), TimePicker (grid), RecurrencePicker, ListSelect use
-  fixed-position popovers, not native `<select>` or `<input type="date">`.
-- **Toast notifications** for all user-facing feedback (success, error).
-- **Shared constants** — color palette in `constants.ts`, not duplicated across files.
-- All CSS and JS must work in **Safari/WebKit**. No Chromium-only APIs.
-- Minimum **44px tap targets** per Apple HIG.
-- All inputs ≥16px font to prevent iOS Safari zoom.
-
----
-
-## CRDT Conventions (Phase 2+)
-
-| Data Type | CRDT Strategy | Notes |
-|-----------|--------------|-------|
-| Scalar fields (title, due date, status) | **LWW-Register** | Last-Writer-Wins using per-field HLC timestamps |
-| Labels on a task | **Plain add/remove rows** | Safe under HLC-ordered pull delivery (ADR-002 addendum) |
-| Task/subtask/list/label ordering | **Fractional Indexing** | String position keys between adjacent items |
-| Timestamps | **HLC** | Hybrid Logical Clock for causal ordering |
-| Markdown descriptions | **LWW-Register** | Whole-string replacement (see ADR-006) |
-
-### Conflict Resolution Policies
-- **Edit resurrects delete** — concurrent edit + delete → edit wins, task restored
-- **Complete resurrects delete** — concurrent complete + delete → complete wins
-- **Concurrent list moves** — Last-Writer-Wins based on HLC timestamp
-
----
-
-## Backend Package Guide
-
-### `eventstore` — Append-only event persistence
-- `Event` struct: ID, AggregateID, AggregateType, EventType, UserID, Data (json.RawMessage), Timestamp, Version
-- `Store.Append(ctx, []Event)` — transactional insert, returns `ErrVersionConflict` on duplicate version
-- `Store.LoadByAggregate(ctx, id)` — all events for an aggregate, ordered by version
-- `Store.LoadByUserSince(ctx, userID, since)` — for sync
-
-### `domain` — Business rules (no DB dependency)
-- **Aggregates** (`TaskAggregate`, `ListAggregate`, `LabelAggregate`): pure objects that replay events via `Apply()` and validate commands via `Handle*()` methods
-- **CommandHandler**: orchestrates load → replay → handle → append → project. Verifies user ownership on load.
-- **Commands**: `CreateTask`, `CompleteTask`, `DeleteTask`, `RestoreTask`, `MoveTask`, `AddLabel`, `RemoveLabel`, `CreateSubtask`, `CompleteSubtask`, `UncompleteSubtask`, `UpdateTaskTitle`, `UpdateTaskPriority`, `UpdateTaskDueDate`, `UpdateTaskDueTime`, `UpdateTaskRecurrence`, `UpdateSubtaskTitle`, `UpdateList`, `UpdateLabel` (composite: nil-able Name/Colour fields, all events appended atomically), etc.
-- **Payloads**: typed structs for `Event.Data` JSON
-- **EventLoader interface** (consumer-defined): `LoadByAggregate` + `Append`
-- **EventProjector interface** (consumer-defined): `Project`
-- **Recurring tasks**: completing a task with recurrence_rule + due_date auto-creates the next occurrence as a separate aggregate
-
-### `projection` — Events → read model tables
-- `Projector.Project(ctx, []Event)` — dispatches to per-event handlers
-- INSERT handlers use `ON CONFLICT DO UPDATE` (idempotent upsert)
-- UPDATE handlers log warnings on zero rows affected
-
-### `handler` — HTTP layer
-- `TaskHandler`, `ListHandler`, `LabelHandler` — each with consumer-defined commander interfaces
-- `AuthHandler` — Google OAuth login/callback, dev login, logout
-- `scanTaskRow` helper — shared task row scanning for List and Get
-- `loadLabelsForTasks` / `loadSubtasksForTasks` — batch loaders to avoid N+1
-- Shared utils: `writeJSON`, `writeError`, `readJSON`, `parseUUID`, `requireUserID`, `mapDomainError`
-
-### `auth` — Authentication primitives
-- `TokenService` — issue/validate HS256 JWTs
-- `GoogleOAuth` — OAuth2 config, code exchange, userinfo fetch
-- `WithUserID` / `UserIDFromContext` — context helpers
-
-### `middleware` — HTTP middleware
-- `JWTAuth` — reads `doit_token` cookie, validates JWT, injects user ID into context
-
----
-
-## API Endpoints
-
-### Auth (unauthenticated)
-```
-GET  /auth/google/login       → redirect to Google consent
-GET  /auth/google/callback    → exchange code, set JWT cookie, redirect
-POST /auth/dev                → dev login (DEV_MODE only)
-POST /auth/logout             → clear cookie
-GET  /auth/me                 → authenticated; returns {user_id} so the client
-                                can bind its local DB to the account (no-store)
-```
-
-### Tasks (authenticated via JWT cookie)
-```
-POST   /api/v1/tasks                                → create task
-GET    /api/v1/tasks                                → list tasks (?list_id, ?label_id, ?is_completed, ?is_deleted, ?inbox)
-GET    /api/v1/tasks/{id}                           → task detail with subtasks + labels
-PATCH  /api/v1/tasks/{id}                           → update (title, description, priority, due_date, due_time, recurrence_rule, list_id+position)
-DELETE /api/v1/tasks/{id}                           → soft-delete
-POST   /api/v1/tasks/{id}/complete                  → mark complete (auto-creates next for recurring)
-POST   /api/v1/tasks/{id}/uncomplete                → mark incomplete
-POST   /api/v1/tasks/{id}/restore                   → restore from trash
-POST   /api/v1/tasks/{id}/subtasks                  → create subtask
-PATCH  /api/v1/tasks/{id}/subtasks/{sid}            → update subtask title
-POST   /api/v1/tasks/{id}/subtasks/{sid}/complete   → complete subtask
-POST   /api/v1/tasks/{id}/subtasks/{sid}/uncomplete → uncomplete subtask
-POST   /api/v1/tasks/{id}/labels                    → add label
-DELETE /api/v1/tasks/{id}/labels/{lid}              → remove label
-```
-
-### Lists & Labels (authenticated)
-```
-POST   /api/v1/lists      → create list
-GET    /api/v1/lists       → all user lists
-DELETE /api/v1/lists/{id}  → delete list (moves tasks to inbox)
-POST   /api/v1/labels      → create label
-GET    /api/v1/labels       → all user labels
-DELETE /api/v1/labels/{id}  → delete label (cascade removes from tasks)
-```
-
-### Infrastructure (unauthenticated)
-```
-GET /healthz    → DB connectivity check (supports HEAD for Docker health check)
-```
-
----
-
-## Event Types
-
-```
-TaskCreated, TaskCompleted, TaskUncompleted, TaskDeleted, TaskRestored,
-TaskMoved, TaskTitleUpdated, TaskDescriptionUpdated, TaskPriorityUpdated,
-TaskDueDateUpdated, TaskDueTimeUpdated, TaskRecurrenceUpdated, TaskReordered,
-LabelAdded, LabelRemoved, LabelCreated, LabelDeleted, LabelNameUpdated, LabelColourUpdated,
-LabelReordered, ListCreated, ListDeleted, ListNameUpdated, ListColourUpdated, ListReordered,
-SubtaskCreated, SubtaskCompleted, SubtaskUncompleted, SubtaskTitleUpdated
-```
-
-Aggregate types: `task`, `list`, `label`
-
----
-
-## Running Locally
-
-```bash
-docker compose up postgres -d                    # start Postgres
-
-# Dev mode (3 terminals):
-# T1: DATABASE_URL=... DEV_MODE=true SECURE_COOKIES=false make run
-# T2: cd web && npm run dev -- --host
-# T3: open http://localhost:5173
-
-# Docker (full stack):
-docker compose up -d --build                     # builds API + serves frontend via Caddy
-open https://localhost
-
-# Tests:
-make test                                        # unit tests
-make test-integration                            # needs running Postgres
-make vet                                         # go vet
-cd web && npm run build                          # frontend build
-```
-
----
-
-## Phase Overview
-
-| Phase | Scope | Status |
-|-------|-------|--------|
-| **Phase 1** | Online-only MVP — event store, projections, CRUD API+UI, Google SSO, Docker Compose | Backend + frontend done |
-| **Phase 2** | Offline-first + CRDT sync — Dexie.js, service worker, per-field LWW merge, sync engine, WebSocket push, HLC timestamps, aggregate snapshots | Done |
-| **Phase 3** | RabbitMQ + async projections — transactional outbox, topic exchanges, DLQ, projection worker, recurring tasks worker | Done |
-| **Phase 4** | Polish — integration tests, projection rebuilder CLI, drag-and-drop, install banner, iPad multitasking | Done |
-| **Phase 5** | Advanced features — Eisenhower matrix, global quick-add, markdown editor, search, calendar view, iCal feed, deploy webhook, push reminders | Done |
-| **Next**    | Filtering & sorting (persistent per-view sort preference) | Planned |
-
-Dropped features (not needed): task attachments, list folders, start date, extended keyboard shortcuts.
-
-See `docs/design-document.md` for full phase details.
-See `docs/adr/008-phase1-migration-risks.md` for known refactor points between phases.
-
----
-
-## Key Constraints
-
-- **All mutations through event store** — never write directly to read model tables
-- **Consumer-side interfaces** — interfaces defined where they're used, not where they're implemented
-- **User scoping** — every read query filters by `user_id`; write commands verify aggregate ownership
-- **Safari-only PWA** — no Background Sync, no Chromium-only APIs
-- **1-3 users** — do not over-engineer for scale
+Follow [the deployment guide](docs/deployment.md). Merging to `main` can
+trigger an automatic application deployment. The public webhook receiver
+verifies signatures. Only the private deployment worker has access to Docker
+and the writable checkout. A webhook acknowledgement confirms receipt.
+Check worker completion and the live revision before declaring a release.
