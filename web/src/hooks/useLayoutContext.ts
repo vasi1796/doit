@@ -13,20 +13,13 @@ interface LayoutContext {
   today: string
   lists: List[]
   labels: Label[]
-  quickAddRef: React.RefObject<{ focus: () => void } | null>
-  taskCounts: TaskCounts
-  /** Currently open task (three-column panel on desktop, modal on smaller). null = closed. */
-  selectedTaskId: string | null
-  selectTask: (id: string | null) => void
+  selectTask: (id: string) => void
 }
 
 export const LayoutCtx = createContext<LayoutContext>({
   today: todayStr(),
   lists: [],
   labels: [],
-  quickAddRef: { current: null },
-  taskCounts: { inbox: 0, today: 0, upcoming: 0, byList: {} },
-  selectedTaskId: null,
   selectTask: () => {},
 })
 

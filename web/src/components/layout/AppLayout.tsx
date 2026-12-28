@@ -2,46 +2,36 @@ import { FailedChanges } from '../common/FailedChanges'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useLiveQuery } from 'dexie-react-hooks'
-import { Sidebar } from './Sidebar'
-import { BottomNav } from './BottomNav'
+import { AppNavigation } from './AppNavigation'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { QuickAdd } from '../tasks/QuickAdd'
 import { LayoutCtx, type TaskCounts } from '../../hooks/useLayoutContext'
 import { useLists } from '../../hooks/useLists'
 import { useLabels } from '../../hooks/useLabels'
 import { useTasks } from '../../hooks/useTasks'
-import { db } from '../../db/database'
-import { initialSync } from '../../db/initial-sync'
-import { ensureDbOwner, OwnerCheckError } from '../../db/ensure-owner'
-import { SyncEngine } from '../../db/sync-engine'
-import { setSyncEngine } from '../../db/sync-instance'
-import { useToast } from '../../hooks/useToast'
 import { TaskLoadingScreen } from '../common/TaskLoadingScreen'
 import { InstallBanner } from '../common/InstallBanner'
+import { useAppStartup } from '../../hooks/useAppStartup'
 import { useLocalDay } from '../../hooks/useLocalDay'
 import { toDateStr, todayStr } from '../../utils/date'
 import { SearchOverlay } from '../common/SearchOverlay'
 import { TaskDetail } from '../tasks/TaskDetail'
 import type { List, Label, Task } from '../../api/types'
 
-// ---------------------------------------------------------------------------
-// Extracted hooks (co-located — tightly coupled to AppLayout)
-// ---------------------------------------------------------------------------
-
 function useTaskCounts(tasks: Task[], today: string): TaskCounts {
-  const nextWeek = new Date(today + 'T12:00:00')
-  nextWeek.setDate(nextWeek.getDate() + 7)
-  const nextWeekStr = toDateStr(nextWeek)
-
-  return useMemo(() => ({
-    inbox: tasks.filter((t) => !t.list_id).length,
-    today: tasks.filter((t) => t.due_date === today).length,
-    upcoming: tasks.filter((t) => t.due_date && t.due_date > today && t.due_date <= nextWeekStr).length,
-    byList: tasks.reduce<Record<string, number>>((acc, t) => {
-      if (t.list_id) acc[t.list_id] = (acc[t.list_id] || 0) + 1
-      return acc
-    }, {}),
-  }), [tasks, today, nextWeekStr])
+  return useMemo(() => {
+    const nextWeek = new Date(today + 'T12:00:00')
+    nextWeek.setDate(nextWeek.getDate() + 7)
+    const end = toDateStr(nextWeek)
+    const counts: TaskCounts = { inbox: 0, today: 0, upcoming: 0, byList: {} }
+    for (const { list_id, due_date } of tasks) {
+      if (list_id) counts.byList[list_id] = (counts.byList[list_id] ?? 0) + 1
+      else counts.inbox++
+      if (due_date === today) counts.today++
+      if (due_date && due_date > today && due_date <= end) counts.upcoming++
+    }
+    return counts
+  }, [tasks, today])
 }
 
 function useKeyboardShortcuts({
@@ -79,46 +69,6 @@ function useKeyboardShortcuts({
   }, [setQuickAddOpen, setSearchOpen])
 }
 
-function useMobileDrawer(pathname: string) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const toggleDrawer = useCallback(() => setDrawerOpen((v) => !v), [])
-  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
-
-  // Close drawer on route change — setState in effect is intentional here
-  const prevPath = useRef(pathname)
-  useEffect(() => {
-    if (prevPath.current !== pathname) {
-      prevPath.current = pathname
-      setDrawerOpen(false) // eslint-disable-line react-hooks/set-state-in-effect
-    }
-  }, [pathname])
-
-  return { drawerOpen, toggleDrawer, closeDrawer }
-}
-
-function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => {
-    if (typeof window === 'undefined') return false
-    return window.matchMedia(query).matches
-  })
-
-  useEffect(() => {
-    const mql = window.matchMedia(query)
-    // Sync initial state whenever `query` changes — the useState initializer
-    // only runs on first mount.
-    setMatches(mql.matches) // eslint-disable-line react-hooks/set-state-in-effect
-    const handler = (e: MediaQueryListEvent) => setMatches(e.matches)
-    mql.addEventListener('change', handler)
-    return () => mql.removeEventListener('change', handler)
-  }, [query])
-
-  return matches
-}
-
-// ---------------------------------------------------------------------------
-// QuickAddModal (extracted component)
-// ---------------------------------------------------------------------------
-
 function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; labels: Label[]; pathname: string; onClose: () => void }) {
   const quickAddRef = useRef<{ focus: () => void } | null>(null)
 
@@ -133,23 +83,21 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
 
   // Auto-focus on mount + Escape to close
   useEffect(() => {
-    setTimeout(() => quickAddRef.current?.focus(), 50)
+    quickAddRef.current?.focus()
     const handleEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
   }, [onClose])
 
   return (
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <div
       className="fixed inset-0 bg-[rgba(0,0,0,0.35)] z-[60] flex items-start justify-center pt-[15vh] animate-[fade-in_0.15s_ease-out]"
       role="dialog"
       aria-modal="true"
       aria-label="New task"
-      onClick={onClose}
     >
-      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-      <div className="w-full max-w-[480px] mx-4" onClick={(e) => e.stopPropagation()}>
+      <button type="button" aria-label="Close new task" className="absolute inset-0" onClick={onClose} />
+      <div className="relative w-full max-w-[480px] mx-4">
         <QuickAdd
           ref={quickAddRef}
           lists={lists}
@@ -165,61 +113,20 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
   )
 }
 
-// ---------------------------------------------------------------------------
-// AppLayout
-// ---------------------------------------------------------------------------
-
 export function AppLayout() {
-  // Keep cached views available while reconnecting. On an empty device,
-  // wait for the seed before mounting views that would show an empty list.
-  const cached = useLiveQuery(async () => !!(await db.syncState.get('cursor')))
-  const [boot, setBoot] = useState<'loading' | 'ready' | 'paused'>('loading')
-
-  // Verify the DB belongs to the signed-in account, populate IndexedDB from
-  // the server, then start the sync engine — strictly in that order, so a
-  // previous user's rows and queued ops can never sync under this session.
-  const { toast } = useToast()
-  useEffect(() => {
-    const engine = new SyncEngine()
-    engine.setNotifier((message) => toast(message, 'error'))
-    let cancelled = false
-    ensureDbOwner()
-      .then(async () => {
-        if (cancelled) return
-        await initialSync().catch(() => {}) // may be offline — sync retries
-        if (cancelled) return
-        setSyncEngine(engine)
-        engine.start()
-        setBoot('ready')
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setBoot('paused')
-        if (err instanceof OwnerCheckError) {
-          toast('Could not verify your account — sync is paused, reload to retry', 'error')
-        }
-      })
-
-    return () => {
-      cancelled = true
-      engine.stop()
-      setSyncEngine(null)
-    }
-  }, [toast])
-
-  if (!cached && boot === 'paused') {
+  const startup = useAppStartup()
+  if (startup === 'paused') {
     return (
       <main className="grid min-h-screen place-items-center text-sm text-text-secondary">
         <span role="status">Sync paused. Reload to retry.</span>
       </main>
     )
   }
-  const ready = cached || boot === 'ready'
   return (
     <>
-      {ready && <TaskLayout />}
+      {startup === 'ready' && <TaskLayout />}
       <AnimatePresence>
-        {!ready && cached === false && <TaskLoadingScreen />}
+        {startup === 'loading' && <TaskLoadingScreen />}
       </AnimatePresence>
     </>
   )
@@ -229,70 +136,33 @@ function TaskLayout() {
   const { lists } = useLists()
   const { labels } = useLabels()
   const { tasks } = useTasks({ completed: false })
-  const quickAddRef = useRef<{ focus: () => void } | null>(null)
   const location = useLocation()
-
   const today = useLocalDay()
   const taskCounts = useTaskCounts(tasks, today)
-  const { drawerOpen, toggleDrawer, closeDrawer } = useMobileDrawer(location.pathname)
-  const isDesktopPanel = useMediaQuery('(min-width: 1024px)')
-
+  const isDesktopPanel = useMediaQuery('(min-width: 64rem)')
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
-  const selectTask = useCallback((id: string | null) => setSelectedTaskId(id), [])
-
-  // Close task detail when navigating to a different route.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => setSelectedTaskId(null), [location.pathname])
-
   useKeyboardShortcuts({ setQuickAddOpen, setSearchOpen })
 
-  const ctxValue = useMemo(() => ({
-    today,
-    lists,
-    labels,
-    quickAddRef,
-    taskCounts,
-    selectedTaskId,
-    selectTask,
-  }), [today, lists, labels, quickAddRef, taskCounts, selectedTaskId, selectTask])
+  // A selection belongs to one visit. Back and Forward must not reopen it.
+  const [selection, setSelection] = useState<{ id: string; location: typeof location } | null>(null)
+  const selectTask = useCallback((id: string) => setSelection({ id, location }), [location])
+  const closeQuickAdd = useCallback(() => setQuickAddOpen(false), [])
+  const context = useMemo(() => ({ today, lists, labels, selectTask }), [today, lists, labels, selectTask])
+
+  const detail = selection?.location === location && (
+    <TaskDetail
+      taskId={selection.id}
+      lists={lists}
+      onClose={() => setSelection(null)}
+      variant={isDesktopPanel ? 'panel' : 'modal'}
+    />
+  )
 
   return (
-    <LayoutCtx.Provider value={ctxValue}>
+    <LayoutCtx.Provider value={context}>
       <div className="flex h-screen">
-        {/* Desktop sidebar */}
-        <div className="hidden md:block">
-          <Sidebar lists={lists} labels={labels} taskCounts={taskCounts} onSearchOpen={() => setSearchOpen(true)} />
-        </div>
-
-        {/* Mobile drawer — iOS-style spring easing.
-            `inert` when closed: removes drawer children from tab order and
-            the a11y tree without tripping axe's aria-hidden-focus rule. */}
-        <div
-          className={`fixed inset-0 z-50 md:hidden ${
-            drawerOpen ? 'pointer-events-auto' : 'pointer-events-none'
-          }`}
-          inert={!drawerOpen}
-        >
-          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-          <div
-            className={`absolute inset-0 bg-[rgba(0,0,0,0.35)] transition-opacity duration-[350ms] ease-out ${
-              drawerOpen ? 'opacity-100' : 'opacity-0'
-            }`}
-            onClick={closeDrawer}
-          />
-          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-          <div
-            className={`absolute left-0 top-0 h-full will-change-transform ${
-              drawerOpen ? 'translate-x-0' : '-translate-x-full'
-            }`}
-            style={{ transition: 'transform 0.35s var(--ease-ios-spring)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Sidebar lists={lists} labels={labels} taskCounts={taskCounts} onSearchOpen={() => setSearchOpen(true)} />
-          </div>
-        </div>
+        <AppNavigation lists={lists} labels={labels} taskCounts={taskCounts} onSearchOpen={() => setSearchOpen(true)} />
 
         <main className="flex-1 overflow-y-auto pb-[60px] md:pb-0 min-w-0">
           <InstallBanner />
@@ -306,22 +176,6 @@ function TaskLayout() {
             <Outlet />
           </motion.div>
         </main>
-
-        {/* Desktop task detail panel — third column (>=1024px) */}
-        {isDesktopPanel && selectedTaskId && (
-          <div
-            className="w-[380px] xl:w-[440px] shrink-0 h-screen animate-[fade-in_0.2s_ease-out]"
-          >
-            <TaskDetail
-              taskId={selectedTaskId}
-              lists={lists}
-              onClose={() => setSelectedTaskId(null)}
-              variant="panel"
-            />
-          </div>
-        )}
-
-        <BottomNav taskCounts={taskCounts} onMenuToggle={toggleDrawer} />
 
         {/* Global quick-add FAB — accent-tinted shadow */}
         <button
@@ -341,28 +195,17 @@ function TaskLayout() {
             lists={lists}
             labels={labels}
             pathname={location.pathname}
-            onClose={() => setQuickAddOpen(false)}
+            onClose={closeQuickAdd}
           />
         )}
 
-        {/* Search overlay */}
-        {searchOpen && (
-          <SearchOverlay
-            onClose={() => setSearchOpen(false)}
-            onSelectTask={(id) => { setSearchOpen(false); selectTask(id) }}
-          />
-        )}
+        {searchOpen && <SearchOverlay onClose={() => setSearchOpen(false)} onSelectTask={selectTask} />}
 
-        {/* Task detail modal (shown on <1024px — mobile + tablet).
-            On desktop >=1024px the panel above renders instead. */}
-        {!isDesktopPanel && selectedTaskId && (
-          <TaskDetail
-            taskId={selectedTaskId}
-            lists={lists}
-            onClose={() => setSelectedTaskId(null)}
-            variant="modal"
-          />
-        )}
+        {detail && isDesktopPanel ? (
+          <div className="w-[380px] xl:w-[440px] shrink-0 h-screen animate-[fade-in_0.2s_ease-out]">
+            {detail}
+          </div>
+        ) : detail}
       </div>
     </LayoutCtx.Provider>
   )

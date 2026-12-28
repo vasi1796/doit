@@ -55,3 +55,20 @@ test.describe('Sidebar drag-and-drop reorder', () => {
     await expect(labelLinks.nth(1)).toHaveAttribute('href', '/labels/label-1')
   })
 })
+
+test('reordering a label repairs neighbours without stored positions', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'Mouse drag uses the desktop handle')
+  await mockApi(page)
+  await page.route('**/api/v1/labels', route => route.fulfill({ json: [
+    { id: 'one', name: 'First', position: 'a' },
+    { id: 'two', name: 'Second' },
+    { id: 'three', name: 'Third' },
+  ] }))
+  await page.goto('/today')
+  const links = page.locator('aside a[href^="/labels/"]')
+  await expect(links).toHaveText(['First', 'Second', 'Third'])
+  await dragByHandle(page, page.getByRole('button', { name: 'Drag to reorder First' }), links.nth(1))
+  await expect(links).toHaveText(['Second', 'First', 'Third'])
+  await page.reload()
+  await expect(links).toHaveText(['Second', 'First', 'Third'])
+})

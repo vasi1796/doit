@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -15,6 +15,7 @@ import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinat
 import { computeDropPosition, healMissingPositions } from '../../utils/reorder'
 import * as operations from '../../db/operations'
 import { signOut } from '../../session'
+import type { TaskCounts } from '../../hooks/useLayoutContext'
 import { useToast } from '../../hooks/useToast'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { ContextMenu } from '../common/ContextMenu'
@@ -43,16 +44,20 @@ const BOTTOM_ITEMS = [
   { to: '/trash', label: 'Trash', icon: 'M19 7l-.867 12.142A2 2 0 0 1 16.138 21H7.862a2 2 0 0 1-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v3M4 7h16' },
 ]
 
-interface SidebarProps {
+type EntityKind = 'list' | 'label'
+type Entity = { kind: EntityKind; id: string; name: string; colour?: string }
+type Point = { x: number; y: number }
+type SidebarAction =
+  | { type: 'menu'; entity: Entity; position: Point }
+  | { type: 'edit' | 'delete'; entity: Entity }
+
+const update = { list: operations.updateList, label: operations.updateLabel }
+
+export interface SidebarProps {
   lists: List[]
   labels: Label[]
-  taskCounts: {
-    inbox: number
-    today: number
-    upcoming: number
-    byList: Record<string, number>
-  }
-  onSearchOpen?: () => void
+  taskCounts: TaskCounts
+  onSearchOpen: () => void
 }
 
 export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProps) {
@@ -61,10 +66,16 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
   const [addingList, setAddingList] = useState(false)
   const [newListName, setNewListName] = useState('')
   const [newListColour, setNewListColour] = useState<string>(PRESET_COLORS[0])
-  const [pendingDelete, setPendingDelete] = useState<{ type: 'list' | 'label'; id: string; name: string } | null>(null)
   const [labelsCollapsed, setLabelsCollapsed] = useState(false)
-  const [entityMenu, setEntityMenu] = useState<{ type: 'list' | 'label'; id: string; name: string; colour: string; x: number; y: number } | null>(null)
-  const [editTarget, setEditTarget] = useState<{ type: 'list' | 'label'; id: string; name: string; colour: string } | null>(null)
+  const [action, setAction] = useState<SidebarAction | null>(null)
+
+  function rowActions(kind: EntityKind, { id, name, colour }: List | Label) {
+    const entity = { kind, id, name, colour }
+    return {
+      onDelete: () => setAction({ type: 'delete', entity }),
+      onOpenMenu: (position: Point) => setAction({ type: 'menu', entity, position }),
+    }
+  }
 
   const pointerSensor = useSensor(PointerSensor, {
     activationConstraint: { distance: 8 },
@@ -77,76 +88,47 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
   })
   const sensors = useSensors(pointerSensor, touchSensor, keyboardSensor)
 
-  const handleListDragEnd = useCallback(
-    (event: DragEndEvent) => {
-      const { active, over } = event
-      if (!over || active.id === over.id) return
-      const position = computeDropPosition(lists, String(active.id), String(over.id))
-      if (!position) return
-      operations.updateList(String(active.id), { position }).catch((err: unknown) => {
+  function handleDrop(kind: EntityKind, { active, over }: DragEndEvent) {
+    if (!over || active.id === over.id) return
+    const id = String(active.id)
+    function savePosition(itemId: string, position: string) {
+      update[kind](itemId, { position }).catch((err: unknown) => {
         toast(err instanceof Error ? err.message : 'Failed to reorder', 'error')
       })
-    },
-    [lists, toast],
-  )
+    }
+    // Legacy labels may lack positions. Preserve their displayed order before
+    // computing the drop, skipping the row about to receive its new position.
+    const rows = kind === 'list' ? lists : healMissingPositions(labels, savePosition, id)
+    const position = computeDropPosition(rows, id, String(over.id))
+    if (position) savePosition(id, position)
+  }
 
-  const handleLabelDragEnd = useCallback(
-    (event: DragEndEvent) => {
-      const { active, over } = event
-      if (!over || active.id === over.id) return
-      const reportError = (err: unknown) => {
-        toast(err instanceof Error ? err.message : 'Failed to reorder', 'error')
-      }
-      // Legacy rows (e.g. from a projection rebuild) may lack positions;
-      // give them keys matching their display order so the drop lands
-      // exactly where the user put it.
-      const healed = healMissingPositions(
-        labels,
-        (id, position) => {
-          operations.updateLabel(id, { position }).catch(reportError)
-        },
-        String(active.id),
-      )
-      const position = computeDropPosition(healed, String(active.id), String(over.id))
-      if (!position) return
-      operations.updateLabel(String(active.id), { position }).catch(reportError)
-    },
-    [labels, toast],
-  )
-
-  const handleEditSave = useCallback(async (changes: { name?: string; colour?: string }) => {
-    if (!editTarget) return
-    setEditTarget(null)
+  async function handleEditSave(changes: { name?: string; colour?: string }) {
+    if (action?.type !== 'edit') return
+    const { kind, id } = action.entity
+    setAction(null)
     if (Object.keys(changes).length === 0) return
     try {
-      if (editTarget.type === 'list') {
-        await operations.updateList(editTarget.id, changes)
-      } else {
-        await operations.updateLabel(editTarget.id, changes)
-      }
-      toast(editTarget.type === 'list' ? 'List updated' : 'Label updated', 'success')
+      await update[kind](id, changes)
+      toast(kind === 'list' ? 'List updated' : 'Label updated', 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to update', 'error')
     }
-  }, [editTarget, toast])
+  }
 
-  const confirmDelete = useCallback(async () => {
-    if (!pendingDelete) return
-    const { type, id } = pendingDelete
-    setPendingDelete(null)
+  async function confirmDelete() {
+    if (action?.type !== 'delete') return
+    const { kind, id } = action.entity
+    setAction(null)
     try {
-      if (type === 'list') {
-        await operations.deleteList(id)
-        toast('List deleted', 'success')
-      } else {
-        await operations.deleteLabel(id)
-        toast('Label deleted', 'success')
-      }
+      if (kind === 'list') await operations.deleteList(id)
+      else await operations.deleteLabel(id)
+      toast(kind === 'list' ? 'List deleted' : 'Label deleted', 'success')
       navigate('/inbox')
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to delete', 'error')
     }
-  }, [pendingDelete, toast, navigate])
+  }
 
   const handleCreateList = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -181,22 +163,20 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
       </div>
 
       {/* Search */}
-      {onSearchOpen && (
-        <div className="px-3 mt-3 mb-2">
-          <button
-            type="button"
-            onClick={onSearchOpen}
-            className="flex items-center gap-2 px-3 min-h-[36px] w-full rounded-[6px] bg-bg-tertiary hover:bg-separator-opaque text-[13px] text-text-tertiary transition-colors"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-            <span className="flex-1 text-left">Search</span>
-            <kbd className="hidden md:inline-block font-mono text-[11px] text-text-quaternary bg-bg border border-separator rounded px-1.5 py-px">⌘K</kbd>
-          </button>
-        </div>
-      )}
+      <div className="px-3 mt-3 mb-2">
+        <button
+          type="button"
+          onClick={onSearchOpen}
+          className="flex items-center gap-2 px-3 min-h-[36px] w-full rounded-[6px] bg-bg-tertiary hover:bg-separator-opaque text-[13px] text-text-tertiary transition-colors"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="hidden md:inline-block font-mono text-[11px] text-text-quaternary bg-bg border border-separator rounded px-1.5 py-px">⌘K</kbd>
+        </button>
+      </div>
 
       {/* Smart lists */}
       <nav aria-label="Views" className="px-2 space-y-0.5">
@@ -281,7 +261,7 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
-          onDragEnd={handleListDragEnd}
+          onDragEnd={event => handleDrop('list', event)}
         >
           <SortableContext items={lists.map((l) => l.id)} strategy={verticalListSortingStrategy}>
             <div className="space-y-0.5">
@@ -295,11 +275,7 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
                   shape="circle"
                   count={taskCounts.byList[list.id] || 0}
                   entityLabel="list"
-                  onDelete={() => setPendingDelete({ type: 'list', id: list.id, name: list.name })}
-                  onOpenMenu={(point) => setEntityMenu({
-                    type: 'list', id: list.id, name: list.name,
-                    colour: list.colour || '', x: point.x, y: point.y,
-                  })}
+                  {...rowActions('list', list)}
                 />
               ))}
             </div>
@@ -347,7 +323,7 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
-                  onDragEnd={handleLabelDragEnd}
+                  onDragEnd={event => handleDrop('label', event)}
                 >
                   <SortableContext items={labels.map((l) => l.id)} strategy={verticalListSortingStrategy}>
                     {labels.map((label) => (
@@ -359,11 +335,7 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
                         colour={label.colour}
                         shape="square"
                         entityLabel="label"
-                        onDelete={() => setPendingDelete({ type: 'label', id: label.id, name: label.name })}
-                        onOpenMenu={(point) => setEntityMenu({
-                          type: 'label', id: label.id, name: label.name,
-                          colour: label.colour || '', x: point.x, y: point.y,
-                        })}
+                        {...rowActions('label', label)}
                       />
                     ))}
                   </SortableContext>
@@ -415,52 +387,39 @@ export function Sidebar({ lists, labels, taskCounts, onSearchOpen }: SidebarProp
           Sign out
         </button>
       </div>
-      <ConfirmDialog
-        open={!!pendingDelete}
-        title={`Delete ${pendingDelete?.type === 'list' ? 'List' : 'Label'}`}
-        message={
-          pendingDelete?.type === 'list'
-            ? `"${pendingDelete.name}" will be deleted. Tasks in this list will be moved to Inbox.`
-            : `"${pendingDelete?.name}" will be removed from all tasks.`
-        }
-        onConfirm={confirmDelete}
-        onCancel={() => setPendingDelete(null)}
-      />
-      <ContextMenu
-        open={!!entityMenu}
-        position={{ x: entityMenu?.x ?? 0, y: entityMenu?.y ?? 0 }}
-        items={[
-          {
-            label: 'Edit',
-            onSelect: () => {
-              if (entityMenu) {
-                setEditTarget({ type: entityMenu.type, id: entityMenu.id, name: entityMenu.name, colour: entityMenu.colour })
-              }
-            },
-          },
-          {
-            label: 'Delete',
-            danger: true,
-            onSelect: () => {
-              if (entityMenu) {
-                setPendingDelete({ type: entityMenu.type, id: entityMenu.id, name: entityMenu.name })
-              }
-            },
-          },
-        ]}
-        onClose={() => setEntityMenu(null)}
-      />
-      <EditNameColourDialog
-        key={editTarget ? `${editTarget.type}-${editTarget.id}` : 'closed'}
-        open={!!editTarget}
-        title={editTarget?.type === 'list' ? 'Edit List' : 'Edit Label'}
-        initialName={editTarget?.name ?? ''}
-        // Empty string for an unset colour: picking any swatch — including the
-        // first preset — then registers as a real change
-        initialColour={editTarget?.colour ?? ''}
-        onSave={handleEditSave}
-        onCancel={() => setEditTarget(null)}
-      />
+      {action?.type === 'menu' && (
+        <ContextMenu
+          open
+          position={action.position}
+          items={[
+            { label: 'Edit', onSelect: () => setAction({ type: 'edit', entity: action.entity }) },
+            { label: 'Delete', danger: true, onSelect: () => setAction({ type: 'delete', entity: action.entity }) },
+          ]}
+          onClose={() => setAction(null)}
+        />
+      )}
+      {action?.type === 'edit' && (
+        <EditNameColourDialog
+          key={action.entity.id}
+          open
+          title={action.entity.kind === 'list' ? 'Edit List' : 'Edit Label'}
+          initialName={action.entity.name}
+          initialColour={action.entity.colour ?? ''}
+          onSave={handleEditSave}
+          onCancel={() => setAction(null)}
+        />
+      )}
+      {action?.type === 'delete' && (
+        <ConfirmDialog
+          open
+          title={action.entity.kind === 'list' ? 'Delete List' : 'Delete Label'}
+          message={action.entity.kind === 'list'
+            ? `"${action.entity.name}" will be deleted. Tasks in this list will be moved to Inbox.`
+            : `"${action.entity.name}" will be removed from all tasks.`}
+          onConfirm={confirmDelete}
+          onCancel={() => setAction(null)}
+        />
+      )}
     </aside>
   )
 }
