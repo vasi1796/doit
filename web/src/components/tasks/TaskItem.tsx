@@ -189,21 +189,24 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
             type="button"
             onClick={handleToggle}
             aria-label={checked ? 'Mark incomplete' : 'Mark complete'}
-            className={`w-[22px] h-[22px] mt-0.5 rounded-full border-2 shrink-0 flex items-center justify-center cursor-pointer transition-all duration-200 ${
-              checked ? 'bg-accent border-accent scale-110' : 'border-text-quaternary hover:border-accent'
-            }`}
+            className="flex size-11 shrink-0 items-center justify-center -mx-[11px] -mt-[9px] -mb-[11px]"
           >
-            {checked && (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="animate-[check_0.2s_ease-out]">
-                <path d="m5 12 5 5L20 7" />
-              </svg>
-            )}
+            <span className={`w-[22px] h-[22px] rounded-full border-2 shrink-0 flex items-center justify-center cursor-pointer transition-all duration-200 ${
+                checked ? 'bg-accent border-accent scale-110' : 'border-text-quaternary hover:border-accent'
+              }`}
+            >
+              {checked && (
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="animate-[check_0.2s_ease-out]">
+                  <path d="m5 12 5 5L20 7" />
+                </svg>
+              )}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); if (!swiping.current) onSelect(task.id) }}
-            className="flex-1 min-w-0 py-0.5 text-left"
+            className="flex-1 min-w-0 min-h-11 -my-2 py-2.5 text-left"
           >
             <div className="flex items-center gap-2">
               <InlineMarkdown
@@ -249,7 +252,7 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
                     className="text-[11px] px-2 py-0.5 rounded-full font-medium"
                     style={{
                       backgroundColor: (label.colour || COLORS.gray) + '1F',
-                      color: label.colour || COLORS.gray,
+                      color: 'var(--color-text-primary)',
                     }}
                   >
                     {label.name}

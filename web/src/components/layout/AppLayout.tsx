@@ -17,6 +17,7 @@ import { setSyncEngine } from '../../db/sync-instance'
 import { useToast } from '../common/Toast'
 import { TaskLoadingScreen } from '../common/TaskLoadingScreen'
 import { InstallBanner } from '../common/InstallBanner'
+import { useLocalDay } from '../../hooks/useLocalDay'
 import { toDateStr, todayStr } from '../../utils/date'
 import { SearchOverlay } from '../common/SearchOverlay'
 import { TaskDetail } from '../tasks/TaskDetail'
@@ -30,6 +31,7 @@ interface TaskCounts {
 }
 
 interface LayoutContext {
+  today: string
   lists: List[]
   labels: Label[]
   quickAddRef: React.RefObject<{ focus: () => void } | null>
@@ -40,6 +42,7 @@ interface LayoutContext {
 }
 
 const LayoutCtx = createContext<LayoutContext>({
+  today: todayStr(),
   lists: [],
   labels: [],
   quickAddRef: { current: null },
@@ -56,9 +59,8 @@ export function useLayoutContext() {
 // Extracted hooks (co-located — tightly coupled to AppLayout)
 // ---------------------------------------------------------------------------
 
-function useTaskCounts(tasks: Task[]): TaskCounts {
-  const today = todayStr()
-  const nextWeek = new Date()
+function useTaskCounts(tasks: Task[], today: string): TaskCounts {
+  const nextWeek = new Date(today + 'T12:00:00')
   nextWeek.setDate(nextWeek.getDate() + 7)
   const nextWeekStr = toDateStr(nextWeek)
 
@@ -261,7 +263,8 @@ function TaskLayout() {
   const quickAddRef = useRef<{ focus: () => void } | null>(null)
   const location = useLocation()
 
-  const taskCounts = useTaskCounts(tasks)
+  const today = useLocalDay()
+  const taskCounts = useTaskCounts(tasks, today)
   const { drawerOpen, toggleDrawer, closeDrawer } = useMobileDrawer(location.pathname)
   const isDesktopPanel = useMediaQuery('(min-width: 1024px)')
 
@@ -277,13 +280,14 @@ function TaskLayout() {
   useKeyboardShortcuts({ setQuickAddOpen, setSearchOpen })
 
   const ctxValue = useMemo(() => ({
+    today,
     lists,
     labels,
     quickAddRef,
     taskCounts,
     selectedTaskId,
     selectTask,
-  }), [lists, labels, quickAddRef, taskCounts, selectedTaskId, selectTask])
+  }), [today, lists, labels, quickAddRef, taskCounts, selectedTaskId, selectTask])
 
   return (
     <LayoutCtx.Provider value={ctxValue}>
@@ -355,7 +359,7 @@ function TaskLayout() {
           type="button"
           onClick={() => setQuickAddOpen(true)}
           aria-label="New task"
-          className="fixed right-5 bottom-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom,0px)+16px)] md:bottom-6 w-[56px] h-[56px] rounded-full bg-accent text-white shadow-fab flex items-center justify-center z-50 hover:bg-accent-hover hover:scale-105 active:scale-95 transition-all"
+          className="fixed right-5 bottom-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom,0px)+16px)] md:bottom-6 w-[56px] h-[56px] rounded-full bg-accent text-bg shadow-fab flex items-center justify-center z-50 hover:bg-accent-hover hover:scale-105 active:scale-95 transition-all"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />

@@ -142,7 +142,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
             <button
               type="button"
               onClick={() => { resetForm(); setExpanded(false); if (initialExpanded) onCreated?.() }}
-              className="text-sm text-text-secondary hover:text-text-primary min-h-[36px] px-1 transition-colors"
+              className="text-sm text-text-secondary hover:text-text-primary min-h-11 min-w-11 px-1 transition-colors"
             >
               Cancel
             </button>
@@ -151,7 +151,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
               type="button"
               onClick={handleSubmit}
               disabled={!title.trim() || submitting}
-              className="text-sm font-semibold text-accent min-h-[36px] px-1 disabled:opacity-30"
+              className="text-sm font-semibold text-accent min-h-11 min-w-11 px-1 disabled:opacity-30"
             >
               {submitting ? 'Adding…' : 'Add'}
             </button>
@@ -215,7 +215,7 @@ export const QuickAdd = forwardRef<{ focus: () => void }, QuickAddProps>(functio
                       }`}
                       style={{
                         backgroundColor: (label.colour || COLORS.gray) + (selected ? '2B' : '14'),
-                        color: label.colour || COLORS.gray,
+                        color: 'var(--color-text-primary)',
                       }}
                     >
                       {selected && '✓ '}{label.name}

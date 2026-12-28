@@ -1,3 +1,4 @@
+import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
 import { useState, useMemo } from 'react'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../components/layout/AppLayout'
@@ -90,8 +91,8 @@ function CalendarTask({ entry, onSelect }: { entry: CalendarEntry; onSelect: (id
       type="button"
       onClick={(e) => { e.stopPropagation(); onSelect(entry.task.id) }}
       aria-label={entry.task.title}
-      className={`w-full text-left text-[11px] leading-tight px-1 py-0.5 rounded-[4px] hover:bg-bg-secondary truncate flex items-center gap-1 min-h-[28px] md:min-h-[24px] text-text-primary ${
-        entry.isPhantom ? 'opacity-50' : ''
+      className={`w-full text-left text-[11px] leading-tight px-1 py-0.5 rounded-[4px] hover:bg-bg-secondary truncate flex items-center gap-1 min-h-11 ${
+        entry.isPhantom ? 'text-text-secondary italic' : 'text-text-primary'
       }`}
     >
       {dotColor && (
@@ -110,13 +111,12 @@ function CalendarTask({ entry, onSelect }: { entry: CalendarEntry; onSelect: (id
 
 export function CalendarPage() {
   const { tasks, loading } = useTasks({ completed: false })
-  const { selectTask } = useLayoutContext()
+  const { selectTask, today } = useLayoutContext()
 
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth())
 
-  const todayStr = toDateStr(now)
 
   const days = useMemo(() => getCalendarDays(year, month), [year, month])
 
@@ -180,9 +180,12 @@ export function CalendarPage() {
       </div>
 
       {loading ? (
-        <div className="px-4 py-8 text-center text-text-tertiary text-sm">Loading…</div>
+        <TaskLoadingIndicator />
       ) : (
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 md:px-4 pb-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 md:px-4 pb-4"
+          role="region" aria-label="Month calendar"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard scrolling even on empty months
+          tabIndex={0}>
           {/* Weekday headers */}
           <div className="grid grid-cols-7 mb-1">
             {WEEKDAYS.map((d) => (
@@ -194,20 +197,20 @@ export function CalendarPage() {
           <div className="grid grid-cols-7 border-t border-l border-separator rounded-[10px] overflow-hidden">
             {days.map((day) => {
               const dayTasks = entriesByDate[day.date] || []
-              const isToday = day.date === todayStr
+              const isToday = day.date === today
               const dayNum = parseInt(day.date.split('-')[2], 10)
 
               return (
                 <div
                   key={day.date}
-                  className={`border-r border-b border-separator min-h-[80px] md:min-h-[100px] p-1 ${
+                  className={`border-r border-b border-separator min-h-[80px] md:min-h-[100px] px-0.5 py-1 ${
                     day.inMonth ? 'bg-bg-elevated' : 'bg-bg-secondary'
                   }`}
                 >
                   <div className="flex justify-end mb-0.5">
                     <span className={`text-[12px] w-6 h-6 flex items-center justify-center rounded-full font-medium ${
                       isToday
-                        ? 'bg-accent text-white font-semibold'
+                        ? 'bg-accent text-bg font-semibold'
                         : day.inMonth
                           ? 'text-text-primary'
                           : 'text-text-quaternary'

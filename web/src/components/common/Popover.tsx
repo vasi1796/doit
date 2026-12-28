@@ -58,7 +58,7 @@ export function PickerTrigger({ triggerRef, onClick, active, icon, label, onClea
         ref={triggerRef}
         type="button"
         onClick={onClick}
-        className={`flex items-center gap-2 min-h-[40px] pl-3 ${showClear ? 'pr-1' : 'pr-3'}`}
+        className={`flex items-center gap-2 min-h-11 pl-3 ${showClear ? 'pr-1' : 'pr-3'}`}
       >
         {icon}
         <span className={active ? 'text-text-primary' : 'text-text-secondary'}>{label}</span>
@@ -67,7 +67,7 @@ export function PickerTrigger({ triggerRef, onClick, active, icon, label, onClea
         <button
           type="button"
           onClick={onClear}
-          className="min-h-[40px] min-w-[28px] pr-2 text-text-secondary hover:text-danger"
+          className="min-h-11 min-w-11 pr-2 text-text-secondary hover:text-danger"
           aria-label={clearLabel}
         >
           ×

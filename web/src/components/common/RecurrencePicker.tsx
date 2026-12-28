@@ -24,7 +24,7 @@ export function RecurrencePicker({ value, onChange }: RecurrencePickerProps) {
         ref={triggerRef}
         type="button"
         onClick={toggle}
-        className={`flex items-center gap-2 min-h-[40px] px-3 rounded-[10px] hover:bg-bg-secondary transition-colors text-sm ${value ? 'text-accent' : 'text-text-secondary'}`}
+        className={`flex items-center gap-2 min-h-11 px-3 rounded-[10px] hover:bg-bg-secondary transition-colors text-sm ${value ? 'text-accent' : 'text-text-secondary'}`}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <path d="M17 1l4 4-4 4" />

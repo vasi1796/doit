@@ -83,3 +83,15 @@ describe('formatDisplayTime', () => {
     })
   }
 })
+
+describe('calendar boundaries when the clocks change', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it.each([
+    ['2026-03-29', '2026-03-30', 'Tomorrow'],
+    ['2026-10-26', '2026-10-25', 'Yesterday'],
+  ])('from %s, %s is %s', (today, due, label) => {
+    freezeDate(today)
+    expect(formatDisplayDate(due)).toBe(label)
+  })
+})

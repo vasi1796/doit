@@ -43,20 +43,23 @@ function SubtaskItem({ subtask, taskId }: { subtask: Subtask; taskId: string }) 
   const checked = subtask.is_completed || completing
 
   return (
-    <div className="flex items-center gap-2 min-h-[36px] px-1 rounded-[8px] hover:bg-bg-secondary group transition-colors">
+    <div className="flex items-center gap-2 min-h-11 px-1 rounded-[8px] hover:bg-bg-secondary group transition-colors">
       <button
         type="button"
         onClick={handleToggle}
         aria-label={checked ? 'Mark subtask incomplete' : 'Mark subtask complete'}
-        className={`w-4 h-4 rounded-[4px] border shrink-0 flex items-center justify-center transition-all duration-200 ${
-          checked ? 'bg-accent border-accent scale-110' : 'border-text-quaternary hover:border-accent'
-        }`}
+        className="flex size-11 shrink-0 items-center justify-center -mr-1.5"
       >
-        {checked && (
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" className="animate-[check_0.2s_ease-out]">
-            <path d="m5 12 5 5L20 7" />
-          </svg>
-        )}
+        <span className={`w-4 h-4 rounded-[4px] border shrink-0 flex items-center justify-center transition-all duration-200 ${
+            checked ? 'bg-accent border-accent scale-110' : 'border-text-quaternary hover:border-accent'
+          }`}
+        >
+          {checked && (
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" className="animate-[check_0.2s_ease-out]">
+              <path d="m5 12 5 5L20 7" />
+            </svg>
+          )}
+        </span>
       </button>
       {editing ? (
         <input
@@ -131,7 +134,7 @@ export function SubtaskSection({ taskId, subtasks }: SubtaskSectionProps) {
             </motion.div>
           ))}
         </AnimatePresence>
-        <form onSubmit={handleAdd} className="flex items-center gap-2 min-h-[36px] px-1">
+        <form onSubmit={handleAdd} className="flex items-center gap-2 min-h-11 px-1">
           <span className="w-4 h-4 rounded-[4px] border border-separator shrink-0" aria-hidden="true" />
           <input
             ref={inputRef}
@@ -143,7 +146,7 @@ export function SubtaskSection({ taskId, subtasks }: SubtaskSectionProps) {
             className="flex-1 text-[16px] outline-none bg-transparent text-text-primary placeholder:text-text-tertiary"
           />
           {newTitle.trim() && (
-            <button type="submit" className="text-accent text-[13px] font-semibold">Add</button>
+            <button type="submit" className="min-h-11 min-w-11 text-accent text-[13px] font-semibold">Add</button>
           )}
         </form>
       </div>
