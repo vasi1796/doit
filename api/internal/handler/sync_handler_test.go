@@ -232,6 +232,35 @@ func TestSyncInvalidAggregateID(t *testing.T) {
 	}
 }
 
+func TestSyncWarningsOmitInvalidInput(t *testing.T) {
+	var logs bytes.Buffer
+	h := newTestSyncHandler(&mockSyncCommander{})
+	h.logger = zerolog.New(&logs)
+	const invalid = "untrusted"
+	w := doSyncRequest(t, h, uuid.New(), syncRequest{Operations: []syncOperation{
+		{Type: OpCompleteTask, AggregateID: invalid},
+		{Type: invalid, AggregateID: uuid.NewString()},
+		{Type: OpUpdateTask, AggregateID: uuid.NewString(), Data: syncJSON(t, map[string]string{"due_date": invalid})},
+		{Type: OpAddLabel, AggregateID: uuid.NewString(), Data: syncJSON(t, map[string]string{"label_id": invalid + uuid.NewString()})},
+	}})
+	var resp syncResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !slices.Equal(resp.FailedOps, []int{0, 1, 2, 3}) {
+		t.Fatalf("unexpected sync response: %d %s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(logs.Bytes(), []byte(invalid)) {
+		t.Error("sync warnings included unvalidated request values")
+	}
+	decoder := json.NewDecoder(&logs)
+	for _, i := range resp.FailedOps {
+		var warning struct {
+			Index *int `json:"operation_index"`
+		}
+		if err := decoder.Decode(&warning); err != nil || warning.Index == nil || *warning.Index != i {
+			t.Fatalf("missing warning for operation %d", i)
+		}
+	}
+}
+
 func TestSyncUnknownOperationType(t *testing.T) {
 	cmds := &mockSyncCommander{}
 	h := newTestSyncHandler(cmds)

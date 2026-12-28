@@ -18,23 +18,10 @@ import (
 
 // SyncCommander is the interface the sync handler needs from the domain command layer.
 type SyncCommander interface {
-	CreateTask(ctx context.Context, cmd domain.CreateTask) error
-	UpdateTask(ctx context.Context, id, userID uuid.UUID, cmd domain.UpdateTask) error
-	CompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CompleteTask) error
-	UncompleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UncompleteTask) error
-	DeleteTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.DeleteTask) error
-	RestoreTask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RestoreTask) error
-	AddLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.AddLabel) error
-	RemoveLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.RemoveLabel) error
-	CreateSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CreateSubtask) error
-	CompleteSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.CompleteSubtask) error
-	UncompleteSubtask(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UncompleteSubtask) error
-	UpdateSubtaskTitle(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateSubtaskTitle) error
-	CreateList(ctx context.Context, cmd domain.CreateList) error
-	DeleteList(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.DeleteList) error
+	TaskCommander
+	ListCommander
+	LabelCommander
 	UpdateList(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateList) error
-	CreateLabel(ctx context.Context, cmd domain.CreateLabel) error
-	DeleteLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.DeleteLabel) error
 	UpdateLabel(ctx context.Context, aggregateID uuid.UUID, userID uuid.UUID, cmd domain.UpdateLabel) error
 }
 
@@ -138,7 +125,7 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 
 		aggID, err := uuid.Parse(op.AggregateID)
 		if err != nil {
-			h.logger.Warn().Str("aggregate_id", op.AggregateID).Msg("sync: invalid aggregate ID, skipping")
+			h.logger.Warn().Int("operation_index", i).Msg("sync: invalid aggregate ID, skipping")
 			failedOps = append(failedOps, i)
 			continue
 		}
@@ -147,13 +134,11 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 			failedOps = append(failedOps, i)
 			continue
 		}
-		if err := h.applyOperation(r, userID, aggID, op); err != nil {
+		if err := h.applyOperation(r.Context(), userID, aggID, op); err != nil {
 			blocked[aggID] = true
-			h.logger.Warn().Err(err).Str("type", op.Type).Str("aggregate_id", op.AggregateID).Msg("sync: operation failed, skipping")
+			h.logger.Warn().Err(err).Int("operation_index", i).Str("aggregate_id", aggID.String()).Msg("sync: operation failed, skipping")
 			failedOps = append(failedOps, i)
-			continue
 		}
-
 	}
 
 	resp := syncResponse{Events: []eventstore.Event{}, FailedOps: failedOps}
@@ -183,20 +168,20 @@ func (h *SyncHandler) Sync(w http.ResponseWriter, r *http.Request) {
 
 // A lost response can cause a replay even after later edits or deletion.
 // Only acknowledge a failed retry if its first event committed for this user.
-func (h *SyncHandler) applyOperation(r *http.Request, userID, aggID uuid.UUID, op syncOperation) error {
+func (h *SyncHandler) applyOperation(ctx context.Context, userID, aggID uuid.UUID, op syncOperation) error {
 	if op.OperationID == nil {
-		return h.dispatchOp(r, userID, aggID, op)
+		return h.dispatchOp(ctx, userID, aggID, op)
 	}
 	if *op.OperationID == uuid.Nil {
 		return fmt.Errorf("sync: empty operation ID")
 	}
 	id := uuid.NewSHA1(userID, []byte(aggID.String()+":"+op.Type+":"+op.OperationID.String()))
-	err := h.dispatchOp(r.WithContext(domain.WithSyncEventID(r.Context(), id)), userID, aggID, op)
+	err := h.dispatchOp(domain.WithSyncEventID(ctx, id), userID, aggID, op)
 	if err == nil {
 		return nil
 	}
 	var committed bool
-	if lookupErr := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM events WHERE id=$1 AND user_id=$2 AND aggregate_id=$3)`, id, userID, aggID).Scan(&committed); lookupErr != nil {
+	if lookupErr := h.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id=$1 AND user_id=$2 AND aggregate_id=$3)`, id, userID, aggID).Scan(&committed); lookupErr != nil {
 		return fmt.Errorf("checking sync retry: %w", lookupErr)
 	}
 	if committed {
@@ -205,8 +190,7 @@ func (h *SyncHandler) applyOperation(r *http.Request, userID, aggID uuid.UUID, o
 	return err
 }
 
-func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op syncOperation) error {
-	ctx := r.Context()
+func (h *SyncHandler) dispatchOp(ctx context.Context, userID, aggID uuid.UUID, op syncOperation) error {
 	payload, err := decodeSyncData(op.Data)
 	if err != nil {
 		return err
@@ -258,21 +242,21 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.RestoreTask(ctx, aggID, userID, domain.RestoreTask{})
 
 	case OpAddLabel:
-		labelID, err := uuid.Parse(data["label_id"])
+		labelID, err := payload.requiredID("label_id")
 		if err != nil {
 			return err
 		}
 		return h.cmds.AddLabel(ctx, aggID, userID, domain.AddLabel{LabelID: labelID})
 
 	case OpRemoveLabel:
-		labelID, err := uuid.Parse(data["label_id"])
+		labelID, err := payload.requiredID("label_id")
 		if err != nil {
 			return err
 		}
 		return h.cmds.RemoveLabel(ctx, aggID, userID, domain.RemoveLabel{LabelID: labelID})
 
 	case OpCreateSubtask:
-		subtaskID, err := uuid.Parse(data["subtask_id"])
+		subtaskID, err := payload.requiredID("subtask_id")
 		if err != nil {
 			return err
 		}
@@ -283,7 +267,7 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		})
 
 	case OpCompleteSubtask:
-		subtaskID, err := uuid.Parse(data["subtask_id"])
+		subtaskID, err := payload.requiredID("subtask_id")
 		if err != nil {
 			return err
 		}
@@ -293,14 +277,14 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		})
 
 	case OpUncompleteSubtask:
-		subtaskID, err := uuid.Parse(data["subtask_id"])
+		subtaskID, err := payload.requiredID("subtask_id")
 		if err != nil {
 			return err
 		}
 		return h.cmds.UncompleteSubtask(ctx, aggID, userID, domain.UncompleteSubtask{SubtaskID: subtaskID})
 
 	case OpUpdateSubtaskTitle:
-		subtaskID, err := uuid.Parse(data["subtask_id"])
+		subtaskID, err := payload.requiredID("subtask_id")
 		if err != nil {
 			return err
 		}
@@ -323,19 +307,11 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.DeleteList(ctx, aggID, userID, domain.DeleteList{DeletedAt: time.Now().UTC()})
 
 	case OpUpdateList:
-		// Field validation (empty name/colour) happens in the domain so an
-		// invalid edit fails the op rather than being silently dropped.
-		cmd := domain.UpdateList{}
-		if name, ok := data["name"]; ok {
-			cmd.Name = &name
-		}
-		if colour, ok := data["colour"]; ok {
-			cmd.Colour = &colour
-		}
-		if position, ok := data["position"]; ok {
-			cmd.Position = &position
-		}
-		return h.cmds.UpdateList(ctx, aggID, userID, cmd)
+		return h.cmds.UpdateList(ctx, aggID, userID, domain.UpdateList{
+			Name:     payload.optionalText("name"),
+			Colour:   payload.optionalText("colour"),
+			Position: payload.optionalText("position"),
+		})
 
 	case OpCreateLabel:
 		return h.cmds.CreateLabel(ctx, domain.CreateLabel{
@@ -350,20 +326,14 @@ func (h *SyncHandler) dispatchOp(r *http.Request, userID, aggID uuid.UUID, op sy
 		return h.cmds.DeleteLabel(ctx, aggID, userID, domain.DeleteLabel{DeletedAt: time.Now().UTC()})
 
 	case OpUpdateLabel:
-		cmd := domain.UpdateLabel{}
-		if name, ok := data["name"]; ok {
-			cmd.Name = &name
-		}
-		if colour, ok := data["colour"]; ok {
-			cmd.Colour = &colour
-		}
-		if position, ok := data["position"]; ok {
-			cmd.Position = &position
-		}
-		return h.cmds.UpdateLabel(ctx, aggID, userID, cmd)
+		return h.cmds.UpdateLabel(ctx, aggID, userID, domain.UpdateLabel{
+			Name:     payload.optionalText("name"),
+			Colour:   payload.optionalText("colour"),
+			Position: payload.optionalText("position"),
+		})
 
 	default:
-		return fmt.Errorf("sync: unknown operation type %q", op.Type)
+		return fmt.Errorf("sync: unknown operation type")
 	}
 }
 
@@ -372,6 +342,7 @@ type syncData struct {
 	priority *domain.Priority
 }
 
+// Preserve empty strings for validation or explicit clears. Only omitted fields are nil.
 func (d syncData) optionalText(key string) *string {
 	value, ok := d.text[key]
 	if !ok {
@@ -380,14 +351,22 @@ func (d syncData) optionalText(key string) *string {
 	return &value
 }
 
+func (d syncData) requiredID(key string) (uuid.UUID, error) {
+	id, err := uuid.Parse(d.text[key])
+	if err != nil {
+		// The parser error can include part of the submitted value.
+		return uuid.Nil, fmt.Errorf("sync: invalid %s", key)
+	}
+	return id, nil
+}
+
 func (d syncData) listID() (*uuid.UUID, error) {
-	value := d.text["list_id"]
-	if value == "" {
+	if d.text["list_id"] == "" {
 		return nil, nil
 	}
-	id, err := uuid.Parse(value)
+	id, err := d.requiredID("list_id")
 	if err != nil {
-		return nil, fmt.Errorf("sync: invalid list_id: %w", err)
+		return nil, err
 	}
 	return &id, nil
 }
