@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { mockApi, mockApiEmpty } from './helpers/mock-api'
+import { rejectNextOperation } from './helpers/queue'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -292,13 +293,7 @@ test('closing notes immediately saves the draft and a failed enqueue rolls back 
   await page.keyboard.press('Escape')
   await expect(notes).toHaveCount(0)
   await expect(row).toContainText('Keep this note')
-  await page.evaluate(() => {
-    const original = IDBObjectStore.prototype.add
-    IDBObjectStore.prototype.add = function (value, key) {
-      if (this.name === 'syncQueue') throw new DOMException('Queue full', 'QuotaExceededError')
-      return original.call(this, value, key)
-    }
-  })
+  await rejectNextOperation(page, 'CompleteTask')
   const complete = row.getByRole('button', { name: 'Mark complete' })
   await complete.click()
   await expect(page.getByText(/Queue full/)).toBeVisible()

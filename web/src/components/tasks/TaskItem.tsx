@@ -1,9 +1,9 @@
-import { useState, useRef } from 'react'
-import { motion, useMotionValue, useTransform } from 'framer-motion'
+import { useRef } from 'react'
+import { motion, useIsPresent, useMotionValue, useTransform } from 'framer-motion'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import * as operations from '../../db/operations'
-import { useToast } from '../../hooks/useToast'
+import { useTaskActions } from '../../hooks/useTaskActions'
+import { TaskCompletionButton } from './TaskCompletionButton'
 import { InlineMarkdown } from '../common/InlineMarkdown'
 import { PriorityFlag } from '../common/PriorityDot'
 import { formatDueDate } from '../../utils/date'
@@ -11,6 +11,7 @@ import { PRIORITY_COLORS, UI, COLORS } from '../../constants'
 import type { Task } from '../../api/types'
 
 const SWIPE_THRESHOLD = 80
+const SWIPE_ELASTICITY = 0.3
 
 interface TaskItemProps {
   task: Task
@@ -18,6 +19,7 @@ interface TaskItemProps {
 }
 
 export function SortableTaskItem({ task, onSelect }: TaskItemProps) {
+  const present = useIsPresent()
   const {
     attributes,
     listeners,
@@ -42,7 +44,7 @@ export function SortableTaskItem({ task, onSelect }: TaskItemProps) {
       transition={{ duration: 0.25, ease: 'easeOut' }}
       style={{ overflow: 'hidden' }}
     >
-      <div ref={setNodeRef} style={style}>
+      <div ref={setNodeRef} style={style} inert={!present} aria-hidden={!present}>
         <TaskItem
           task={task}
           onSelect={onSelect}
@@ -62,59 +64,37 @@ interface TaskItemInternalProps {
 }
 
 function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInternalProps) {
-  const { toast } = useToast()
-  const [completing, setCompleting] = useState(false)
+  const { toggleCompletion, deleteTask, busy, checked } = useTaskActions(task)
   const swipeX = useMotionValue(0)
-  const swiping = useRef(false)
+  const press = useRef<{ id: number; x: number; y: number; axis?: 'x' | 'y' } | null>(null)
 
   // Background colors revealed behind the swiped row
   const bgColor = useTransform(swipeX, [-SWIPE_THRESHOLD, 0, SWIPE_THRESHOLD], [
     UI.danger + 'DD', 'transparent', UI.success + 'DD',
   ])
 
-  const handleToggle = async (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (completing) return
-    try {
-      if (task.is_completed) {
-        await operations.uncompleteTask(task.id)
-      } else {
-        setCompleting(true)
-        await operations.completeTask(task.id)
-        if (task.recurrence_rule) toast('Recurring task completed', 'success')
-      }
-    } catch (err) {
-      setCompleting(false)
-      toast(err instanceof Error ? err.message : 'Failed', 'error')
-    }
+  function startSwipe(event: React.PointerEvent) {
+    if (!event.isPrimary || event.button !== 0) return
+    press.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
   }
 
-  const handleSwipeEnd = async () => {
-    const x = swipeX.get()
-    if (x >= SWIPE_THRESHOLD && !task.is_completed) {
-      swiping.current = true
-      setCompleting(true)
-      try {
-        await operations.completeTask(task.id)
-        if (task.recurrence_rule) toast('Recurring task completed', 'success')
-      } catch (err) {
-        setCompleting(false)
-        toast(err instanceof Error ? err.message : 'Failed', 'error')
-      }
-    } else if (x <= -SWIPE_THRESHOLD) {
-      swiping.current = true
-      try {
-        await operations.deleteTask(task.id)
-        toast('Task deleted', 'success', { label: 'Undo', onClick: () => operations.restoreTask(task.id) })
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Failed', 'error')
-      }
-    }
-    swiping.current = false
+  function finishSwipe(event: React.PointerEvent) {
+    const start = press.current
+    if (!start || event.pointerId !== start.id || event.button !== 0) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    // A captured pointer can generate a click even after leaving the button.
+    if (start.axis || Math.hypot(dx, dy) > 10) press.current = null
+    if (start.axis !== 'x') return
+    // Motion defers onDragEnd until the next frame, which WebKit may suspend.
+    // Commit on release, using the same elastic distance as the moving row.
+    const x = dx * SWIPE_ELASTICITY
+    if (x >= SWIPE_THRESHOLD && !task.is_completed) toggleCompletion()
+    else if (x <= -SWIPE_THRESHOLD) deleteTask()
   }
 
   const due = task.due_date ? formatDueDate(task.due_date, task.due_time) : null
-  const checked = task.is_completed || completing
   const priorityColor = PRIORITY_COLORS[task.priority]
   const labels = task.labels || []
   const subtasks = task.subtasks || []
@@ -138,20 +118,20 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
       <motion.div
         drag="x"
         dragConstraints={{ left: 0, right: 0 }}
-        dragElastic={0.3}
+        dragElastic={SWIPE_ELASTICITY}
         dragDirectionLock
         style={{ x: swipeX }}
-        onDragEnd={handleSwipeEnd}
+        onPointerDown={startSwipe}
+        onDirectionLock={axis => { if (press.current) press.current.axis = axis }}
+        onPointerUp={finishSwipe}
+        onPointerCancel={() => { press.current = null }}
+        onClickCapture={event => {
+          if (!press.current && event.detail > 0) event.stopPropagation()
+        }}
         className="relative bg-bg"
       >
-        {/* Whitespace clicks still select via the row; keyboard and screen
-            reader access goes through the content button below, keeping the
-            drag handle, checkbox, and content as sibling interactive elements
-            (a role=button row would nest them — invalid for AT focus). */}
-        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events */}
         <div
           data-testid="task-row"
-          onClick={() => { if (!swiping.current) onSelect(task.id) }}
           className={`w-full flex items-start gap-3 px-5 py-3 hover:bg-bg-secondary text-left transition-colors relative cursor-pointer ${
             isDragging ? 'bg-bg-elevated shadow-card rounded-[10px]' : ''
           }`}
@@ -160,7 +140,7 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
           <button
             type="button"
             aria-label="Drag to reorder"
-            className="w-[44px] min-h-[44px] -ml-5 -my-3 self-stretch flex items-center justify-center shrink-0 touch-none cursor-grab active:cursor-grabbing text-text-tertiary hover:text-text-secondary"
+            className="relative z-10 w-[44px] min-h-[44px] -ml-5 -my-3 self-stretch flex items-center justify-center shrink-0 touch-none cursor-grab active:cursor-grabbing text-text-tertiary hover:text-text-secondary"
             {...dragHandleProps}
             // Capture phase: framer's native row listener fires before React
             // bubble handlers, and a capture stop skips this element's own
@@ -169,7 +149,6 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
               ;(dragHandleProps?.onPointerDown as ((e: React.PointerEvent) => void) | undefined)?.(e)
               e.stopPropagation()
             }}
-            onClick={(e) => e.stopPropagation()}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
               <circle cx="9" cy="6" r="1.5" />
@@ -185,28 +164,14 @@ function TaskItem({ task, onSelect, isDragging, dragHandleProps }: TaskItemInter
             <span className="absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full" style={{ backgroundColor: priorityColor }} aria-hidden="true" />
           )}
 
-          <button
-            type="button"
-            onClick={handleToggle}
-            aria-label={checked ? 'Mark incomplete' : 'Mark complete'}
-            className="flex size-11 shrink-0 items-center justify-center -mx-[11px] -mt-[9px] -mb-[11px]"
-          >
-            <span className={`w-[22px] h-[22px] rounded-full border-2 shrink-0 flex items-center justify-center cursor-pointer transition-all duration-200 ${
-                checked ? 'bg-accent border-accent scale-110' : 'border-text-quaternary hover:border-accent'
-              }`}
-            >
-              {checked && (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="animate-[check_0.2s_ease-out]">
-                  <path d="m5 12 5 5L20 7" />
-                </svg>
-              )}
-            </span>
-          </button>
+          <TaskCompletionButton variant="row" checked={checked} disabled={busy} onClick={toggleCompletion} />
 
+          {/* Extend the content button across row whitespace. Its sibling
+              controls sit above that hit area and keep their own focus. */}
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); if (!swiping.current) onSelect(task.id) }}
-            className="flex-1 min-w-0 min-h-11 -my-2 py-2.5 text-left"
+            onClick={() => onSelect(task.id)}
+            className="flex-1 min-w-0 min-h-11 -my-2 py-2.5 text-left after:absolute after:inset-0"
           >
             <div className="flex items-center gap-2">
               <InlineMarkdown

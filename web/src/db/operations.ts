@@ -76,8 +76,13 @@ async function write<T>(tables: Table[], change: () => Promise<T>): Promise<T> {
 // Task operations
 // ---------------------------------------------------------------------------
 
-export async function createTask(data: CreateTaskRequest): Promise<string> {
-  return write([db.tasks], async () => {
+interface TaskOptions {
+  recurrenceRule?: string
+  labelIds?: string[]
+}
+
+export async function createTask(data: CreateTaskRequest, options: TaskOptions = {}): Promise<string> {
+  return write([db.tasks, db.taskLabels], async () => {
     const id = uuid()
     const { hlc, fields } = hlcFields()
 
@@ -100,27 +105,36 @@ export async function createTask(data: CreateTaskRequest): Promise<string> {
     })
 
     await queueOp(SyncOpType.CREATE_TASK, id, hlc, data)
+
+    // The API takes separate commands. Commit the whole draft locally before
+    // allowing a sync so a failed label or repeat rule leaves no partial task.
+    if (options.recurrenceRule) {
+      await applyTaskUpdate(id, { recurrence_rule: options.recurrenceRule })
+    }
+    for (const labelId of options.labelIds ?? []) await attachLabel(id, labelId)
     return id
   })
 }
 
 export async function updateTask(id: string, data: UpdateTaskRequest): Promise<void> {
-  return write([db.tasks], async () => {
-    const { hlc, fields } = hlcFields()
-    const local = { ...data }
-    const payload: Record<string, unknown> = { ...data }
-    for (const key of ['list_id', 'due_date', 'due_time'] as const) {
-      if (key in data && !data[key]) {
-        local[key] = undefined
-        payload[key] = null
-      }
+  return write([db.tasks], () => applyTaskUpdate(id, data))
+}
+
+async function applyTaskUpdate(id: string, data: UpdateTaskRequest): Promise<void> {
+  const { hlc, fields } = hlcFields()
+  const local = { ...data }
+  const payload: Record<string, unknown> = { ...data }
+  for (const key of ['list_id', 'due_date', 'due_time'] as const) {
+    if (key in data && !data[key]) {
+      local[key] = undefined
+      payload[key] = null
     }
-    const changedFields = Object.keys(data)
-    const newFieldHlcs = buildFieldHlcs(changedFields, hlc)
-    const field_hlcs = await mergeLocalFieldHlcs(id, newFieldHlcs)
-    await db.tasks.update(id, { ...local, ...fields, field_hlcs })
-    await queueOp(SyncOpType.UPDATE_TASK, id, hlc, payload)
-  })
+  }
+  const changedFields = Object.keys(data)
+  const newFieldHlcs = buildFieldHlcs(changedFields, hlc)
+  const field_hlcs = await mergeLocalFieldHlcs(id, newFieldHlcs)
+  await db.tasks.update(id, { ...local, ...fields, field_hlcs })
+  await queueOp(SyncOpType.UPDATE_TASK, id, hlc, payload)
 }
 
 export async function completeTask(id: string): Promise<void> {
@@ -174,11 +188,13 @@ export async function restoreTask(id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function addLabel(taskId: string, labelId: string): Promise<void> {
-  return write([db.taskLabels], async () => {
-    const { hlc } = hlcFields()
-    await db.taskLabels.put({ taskId, labelId })
-    await queueOp(SyncOpType.ADD_LABEL, taskId, hlc, { label_id: labelId })
-  })
+  return write([db.taskLabels], () => attachLabel(taskId, labelId))
+}
+
+async function attachLabel(taskId: string, labelId: string): Promise<void> {
+  const { hlc } = hlcFields()
+  await db.taskLabels.put({ taskId, labelId })
+  await queueOp(SyncOpType.ADD_LABEL, taskId, hlc, { label_id: labelId })
 }
 
 export async function removeLabel(taskId: string, labelId: string): Promise<void> {

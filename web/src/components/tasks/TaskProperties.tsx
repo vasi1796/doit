@@ -6,12 +6,12 @@ import { TimePicker } from '../common/TimePicker'
 import { RecurrencePicker } from '../common/RecurrencePicker'
 import { ListSelect } from '../common/ListSelect'
 import { PRIORITY_COLORS } from '../../constants'
-import type { Task, List } from '../../api/types'
+import type { Task, List, UpdateTaskRequest } from '../../api/types'
 
 interface TaskPropertiesProps {
   task: Task
   lists?: List[]
-  onSave: (field: string, value: unknown) => void
+  onSave: (changes: UpdateTaskRequest) => void
 }
 
 export function TaskProperties({ task, lists, onSave }: TaskPropertiesProps) {
@@ -35,15 +35,15 @@ export function TaskProperties({ task, lists, onSave }: TaskPropertiesProps) {
         className="flex items-center gap-3 rounded-md px-1 -mx-1"
       >
         <span className="text-[12px] text-text-tertiary font-medium w-16 shrink-0">Priority</span>
-        <PriorityPicker value={task.priority} onChange={(p) => onSave('priority', p)} />
+        <PriorityPicker value={task.priority} onChange={(p) => onSave({ priority: p })} />
       </div>
 
       <div className="flex items-center gap-3">
         <span className="text-[12px] text-text-tertiary font-medium w-16 shrink-0">Due date</span>
         <DatePicker
           value={task.due_date || ''}
-          onChange={(d) => onSave('due_date', d || '')}
-          onClear={() => onSave('due_date', '')}
+          onChange={(d) => onSave({ due_date: d || '' })}
+          onClear={() => onSave({ due_date: '' })}
         />
       </div>
 
@@ -51,8 +51,8 @@ export function TaskProperties({ task, lists, onSave }: TaskPropertiesProps) {
         <span className="text-[12px] text-text-tertiary font-medium w-16 shrink-0">Time</span>
         <TimePicker
           value={task.due_time || ''}
-          onChange={(t) => onSave('due_time', t || '')}
-          onClear={() => onSave('due_time', '')}
+          onChange={(t) => onSave({ due_time: t || '' })}
+          onClear={() => onSave({ due_time: '' })}
         />
       </div>
 
@@ -60,7 +60,7 @@ export function TaskProperties({ task, lists, onSave }: TaskPropertiesProps) {
         <span className="text-[12px] text-text-tertiary font-medium w-16 shrink-0">Repeat</span>
         <RecurrencePicker
           value={task.recurrence_rule || ''}
-          onChange={(r) => onSave('recurrence_rule', r)}
+          onChange={(r) => onSave({ recurrence_rule: r })}
         />
       </div>
 
@@ -70,7 +70,7 @@ export function TaskProperties({ task, lists, onSave }: TaskPropertiesProps) {
           <ListSelect
             value={task.list_id || ''}
             lists={lists}
-            onChange={(id) => onSave('list_id', id)}
+            onChange={(id) => onSave({ list_id: id })}
           />
         </div>
       )}
