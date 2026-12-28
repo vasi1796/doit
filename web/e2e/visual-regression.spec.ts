@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { mockApi, mockApiEmpty } from './helpers/mock-api'
+import { mockApi } from './helpers/mock-api'
 
 async function waitForPage(page: import('@playwright/test').Page) {
   await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 10_000 })
@@ -111,7 +111,7 @@ test.describe('Visual regression — interactive components', () => {
 
 test.describe('Visual regression — empty states', () => {
   test.beforeEach(async ({ page }) => {
-    await mockApiEmpty(page)
+    await mockApi(page, 'empty')
   })
 
   test('Inbox empty state', async ({ page }) => {

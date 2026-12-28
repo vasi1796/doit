@@ -20,8 +20,6 @@ test.describe('Default landing route', () => {
 test.describe('App layout', () => {
   test.beforeEach(async ({ page }) => {
     await mockApi(page)
-    await page.routeWebSocket('**/api/v1/ws', () => {})
-    await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
   })
 
   test('one sidebar loads settings once across navigation and resizing', async ({ page, isMobile }) => {

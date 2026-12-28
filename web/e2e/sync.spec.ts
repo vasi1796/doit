@@ -1,16 +1,34 @@
 import { test, expect } from '@playwright/test'
-import { mockApi, mockApiEmpty } from './helpers/mock-api'
+import { mockApi } from './helpers/mock-api'
 import { rejectNextOperation } from './helpers/queue'
 
 test.use({ timezoneId: 'UTC' })
 
-test.beforeEach(async ({ page }) => {
-  await page.route('**/api/v1/ical/token', route => route.fulfill({ json: { enabled: false } }))
+test('a fresh device recovers from a snapshot if the task list is unavailable', async ({ page }) => {
+  await mockApi(page, 'empty')
+  await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ status: 503 }))
+  const task = {
+    id: 'recovered', title: 'Collect tickets', position: 'a', priority: 0, is_completed: false,
+    is_deleted: false, created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
+  }
+  await page.route('**/api/v1/snapshots', route => route.fulfill({ json: [
+    { aggregate_id: task.id, aggregate_type: 'task', version: 1, data: task },
+  ] }))
+
+  await page.goto('/inbox')
+  await expect(page.getByTestId('task-row')).toContainText(task.title)
+})
+
+test('a session that expires during the initial read returns to sign-in', async ({ page }) => {
+  await mockApi(page, 'empty')
+  await page.route('**/api/v1/lists', route => route.fulfill({ status: 401 }))
+  await page.goto('/inbox')
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
 })
 
 test('a pull shows only the final state of a task', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   const events = Array.from({ length: 60 }, (_, i) => ({
     id: String(i), aggregate_id: 'task', aggregate_type: 'task', user_id: 'e2e-user',
     event_type: i === 0 ? 'TaskCreated' : 'TaskTitleUpdated',
@@ -42,7 +60,7 @@ test('a pull shows only the final state of a task', async ({ page }) => {
 })
 
 test('missed occurrences are recovered and new ones appear on the completing device', async ({ page }) => {
-  await mockApiEmpty(page)
+  await mockApi(page, 'empty')
   await page.clock.setFixedTime(new Date('2026-03-10T12:00:00Z'))
   const today = '2026-03-10'
   const tomorrow = '2026-03-11'
@@ -135,7 +153,7 @@ for (const failure of ['malformed title', 'storage error']) {
         }
       })
     }
-    await mockApiEmpty(page)
+    await mockApi(page, 'empty')
     let ping!: () => void
     await page.routeWebSocket('**/api/v1/ws', ws => {
       ping = () => ws.send(JSON.stringify({ type: 'sync' }))
@@ -169,8 +187,7 @@ for (const failure of ['malformed title', 'storage error']) {
 }
 
 test('the launch mark animates only during a cold start and respects reduced motion', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   let release!: () => void
   const waiting = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/v1/lists', async route => {
@@ -202,7 +219,7 @@ test('the launch mark animates only during a cold start and respects reduced mot
 })
 
 test('a title draft survives remote priority and description changes and saves once', async ({ page }) => {
-  await mockApiEmpty(page)
+  await mockApi(page, 'empty')
   let ping!: () => void
   await page.routeWebSocket('**/api/v1/ws', ws => {
     ping = () => ws.send(JSON.stringify({ type: 'sync' }))
@@ -256,7 +273,6 @@ test('a title draft survives remote priority and description changes and saves o
 
 test('cancelling a title edit leaves the stored title and the next task intact', async ({ page, isMobile }) => {
   await mockApi(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
   await page.goto('/inbox')
   const rows = page.getByTestId('task-row')
   await rows.first().click()
@@ -278,8 +294,7 @@ test('cancelling a title edit leaves the stored title and the next task intact',
 })
 
 test('closing notes immediately saves the draft and a failed enqueue rolls back completion', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
     id: 'draft', title: 'Draft', position: 'a', priority: 0, is_completed: false, is_deleted: false,
     created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
@@ -301,8 +316,7 @@ test('closing notes immediately saves the draft and a failed enqueue rolls back 
 })
 
 test('a rejected offline edit can be inspected and retried', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   const sent: string[] = []
   await page.route('**/api/v1/sync', route => {
     for (const op of route.request().postDataJSON().operations) sent.push(op.operation_id)
@@ -337,8 +351,7 @@ test.describe('local calendar', () => {
   test.use({ timezoneId: 'Europe/London' })
 
   test('Upcoming rolls over at local midnight after the spring clock change', async ({ page }) => {
-    await mockApiEmpty(page)
-    await page.routeWebSocket('**/api/v1/ws', () => {})
+    await mockApi(page, 'empty')
     await page.clock.install({ time: new Date('2026-03-29T22:59:00Z') })
     await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
       id: 'dst', title: 'Monday task', due_date: '2026-03-30', position: 'a', priority: 0,
@@ -358,8 +371,7 @@ test.describe('local calendar', () => {
 })
 
 test('completing from detail keeps outstanding subtasks and uses 44px targets', async ({ page }) => {
-  await mockApiEmpty(page)
-  await page.routeWebSocket('**/api/v1/ws', () => {})
+  await mockApi(page, 'empty')
   await page.route('**/api/v1/tasks?is_completed=false', route => route.fulfill({ json: [{
     id: 'parent', title: 'Parent', position: 'a', priority: 0, is_completed: false, is_deleted: false,
     subtasks: [{ id: 'child', title: 'Child', position: 'a', is_completed: false }],
