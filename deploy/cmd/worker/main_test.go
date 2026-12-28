@@ -7,11 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestWorkerRejectsOverlap(t *testing.T) {
+func TestWorkerCoalescesOverlappingPushes(t *testing.T) {
 	path := t.TempDir() + "/s"
 	listener, err := net.Listen("unix", path)
 	if err != nil {
@@ -21,26 +22,58 @@ func TestWorkerRejectsOverlap(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	started := make(chan struct{}, 2)
-	go acceptRequests(listener, func() {
-		started <- struct{}{}
-		<-release
-	})
-	for _, want := range []byte{'A', 'B'} {
+	stopped := make(chan error, 1)
+	var active, runs atomic.Int32
+	var overlap atomic.Bool
+	go func() {
+		stopped <- acceptRequests(listener, func() {
+			if active.Add(1) != 1 {
+				overlap.Store(true)
+			}
+			defer active.Add(-1)
+			if runs.Add(1) <= 2 {
+				started <- struct{}{}
+				<-release
+			}
+		})
+	}()
+
+	push := func() {
+		t.Helper()
 		conn, err := net.DialTimeout("unix", path, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer conn.Close()
 		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		reply, err := io.ReadAll(conn)
-		conn.Close()
-		if err != nil || string(reply) != string(want) {
-			t.Fatalf("reply %q, want %q, error %v", reply, want, err)
+		if err != nil || string(reply) != "A" {
+			t.Fatalf("reply %q, want acceptance, error %v", reply, err)
 		}
 	}
+
+	push()
+	// Hold the first deployment and then its follow-up. Each burst must
+	// schedule one more run, even when the previous run has not returned.
+	for run := 1; run <= 2; run++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("deployment %d did not start", run)
+		}
+		for range 5 {
+			push()
+		}
+		release <- struct{}{}
+	}
+	listener.Close()
 	select {
-	case <-started:
+	case <-stopped:
 	case <-time.After(3 * time.Second):
-		t.Fatal("accepted request did not start a deployment")
+		t.Fatal("worker did not drain pending deployment")
+	}
+	if overlap.Load() || runs.Load() != 3 {
+		t.Fatalf("got %d deployments, overlap=%v, want three serial runs", runs.Load(), overlap.Load())
 	}
 }
 

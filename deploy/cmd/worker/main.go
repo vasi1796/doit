@@ -53,7 +53,18 @@ func serve(path string, deploy func()) error {
 }
 
 func acceptRequests(listener net.Listener, deploy func()) error {
-	var busy sync.Mutex
+	// Each run fetches main afresh. One pending signal covers every push
+	// before the next run starts, including pushes during a failed build.
+	pending := make(chan struct{}, 1)
+	var worker sync.WaitGroup
+	worker.Go(func() {
+		for range pending {
+			deploy()
+		}
+	})
+	defer worker.Wait()
+	defer close(pending)
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -61,16 +72,13 @@ func acceptRequests(listener net.Listener, deploy func()) error {
 		}
 		// Never read from the receiver. A compromised receiver can only
 		// schedule the same fixed operation as a signed push.
-		reply := byte('B')
-		if busy.TryLock() {
-			reply = 'A'
-			go func() {
-				defer busy.Unlock()
-				deploy()
-			}()
+		select {
+		case pending <- struct{}{}:
+		default:
+			// A run that has not yet fetched main is already queued.
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
-		_, _ = conn.Write([]byte{reply})
+		_, _ = conn.Write([]byte{'A'})
 		conn.Close()
 	}
 }
