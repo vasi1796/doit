@@ -1,9 +1,10 @@
 import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../hooks/useLayoutContext'
 import { TaskList } from '../components/tasks/TaskList'
 import { groupByCompletion, type CompletedTimeGroup } from '../utils/date'
+import { searchTasks } from '../utils/search'
 
 const SECTIONS: { key: CompletedTimeGroup; label: string }[] = [
   { key: 'today', label: 'Today' },
@@ -16,7 +17,13 @@ export function CompletedPage() {
   const { tasks, loading } = useTasks({ completed: true })
   const { selectTask, today } = useLayoutContext()
 
+  const [query, setQuery] = useState('')
   const { grouped, monthCount } = useMemo(() => groupByCompletion(tasks, new Date(today + 'T12:00:00')), [tasks, today])
+
+  const sections = SECTIONS.map(section => ({
+    ...section,
+    matches: searchTasks(grouped[section.key], query),
+  })).filter(section => section.matches.length > 0)
 
   return (
     <div>
@@ -36,26 +43,32 @@ export function CompletedPage() {
           </div>
         </div>
       )}
-      {loading && <TaskLoadingIndicator />}
-      {!loading && tasks.length === 0 && (
-        <div className="px-4 py-16 text-center text-text-tertiary text-sm">No completed tasks yet</div>
+      {(tasks.length > 0 || query) && (
+        <div className="mx-6 mb-3">
+          <input
+            type="search"
+            aria-label="Search completed tasks"
+            placeholder="Search completed tasks"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            className="w-full min-h-11 bg-bg-secondary text-text-primary rounded-[10px] px-3 text-base placeholder:text-text-secondary focus:outline-accent"
+          />
+        </div>
       )}
-      {SECTIONS.map((s) => {
-        if (grouped[s.key].length === 0) return null
-        return (
-          <div key={s.key}>
-            <div className="px-6 pt-5 pb-1">
-              <h2 className="text-[11px] font-semibold text-text-tertiary uppercase tracking-wider">{s.label}</h2>
-            </div>
-            <TaskList
-              tasks={grouped[s.key]}
-              loading={false}
-              emptyMessage=""
-              onTaskSelect={selectTask}
-            />
+      {loading && <TaskLoadingIndicator />}
+      {!loading && sections.length === 0 && (
+        <div role="status" className="px-4 py-16 text-center text-text-secondary text-sm">
+          {query.trim() ? 'No matching completed tasks' : 'No completed tasks yet'}
+        </div>
+      )}
+      {sections.map(({ key, label, matches }) => (
+        <div key={key}>
+          <div className="px-6 pt-5 pb-1">
+            <h2 className="text-[11px] font-semibold text-text-tertiary uppercase tracking-wider">{label}</h2>
           </div>
-        )
-      })}
+          <TaskList tasks={matches} loading={false} onTaskSelect={selectTask} />
+        </div>
+      ))}
     </div>
   )
 }

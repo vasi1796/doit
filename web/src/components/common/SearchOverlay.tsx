@@ -3,8 +3,13 @@ import { useTasks } from '../../hooks/useTasks'
 import { InlineMarkdown } from './InlineMarkdown'
 import { PriorityFlag } from './PriorityDot'
 import { formatDueDate } from '../../utils/date'
+import { searchTasks } from '../../utils/search'
 import { COLORS, PRIORITY_COLORS } from '../../constants'
 import type { Task } from '../../api/types'
+
+const PAGE_SIZE = 20
+const FILTERS = ['All', 'Active', 'Completed'] as const
+type Filter = typeof FILTERS[number]
 
 interface SearchOverlayProps {
   onClose: () => void
@@ -13,57 +18,47 @@ interface SearchOverlayProps {
 
 export function SearchOverlay({ onClose, onSelectTask }: SearchOverlayProps) {
   const [query, setQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [filter, setFilter] = useState<Filter>('All')
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  const [index, setIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
-  const { tasks } = useTasks({ completed: false })
-  const { tasks: completedTasks } = useTasks({ completed: true })
+  const { tasks, loading } = useTasks()
+  const matches = useMemo(() => {
+    const found = query.trim() ? searchTasks(tasks, query) : []
+    const active = found.filter(task => !task.is_completed)
+    const completed = found.filter(task => task.is_completed)
+    return { All: [...active, ...completed], Active: active, Completed: completed }
+  }, [tasks, query])
+  const results = matches[filter]
+  // A remote edit can remove the highlighted row while search is open.
+  const activeIndex = Math.max(0, Math.min(index, results.length - 1))
+  const visible = results.slice(0, limit)
 
-  const allTasks = useMemo(() => [...tasks, ...completedTasks], [tasks, completedTasks])
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return []
-
-    return allTasks.filter((t) => {
-      if (t.title.toLowerCase().includes(q)) return true
-      if (t.description?.toLowerCase().includes(q)) return true
-      if (t.labels?.some((l) => l.name.toLowerCase().includes(q))) return true
-      return false
-    }).slice(0, 20)
-  }, [query, allTasks])
-
-  // Focus input on mount
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
-  // Reset active index when query changes
-  const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setQuery(e.target.value)
-    setActiveIndex(0)
+  function resetResults() {
+    setIndex(0)
+    setLimit(PAGE_SIZE)
   }
 
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setActiveIndex((i) => Math.min(i + 1, results.length - 1))
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        setActiveIndex((i) => Math.max(i - 1, 0))
-      } else if (e.key === 'Enter' && results.length > 0) {
-        e.preventDefault()
-        onSelectTask(results[activeIndex].id)
-        onClose()
-      }
+  function handleKey(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || !results.length) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      const next = Math.min(activeIndex + 1, results.length - 1)
+      if (next === limit) setLimit(limit + PAGE_SIZE)
+      setIndex(next)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setIndex(Math.max(activeIndex - 1, 0))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      onSelectTask(results[activeIndex].id)
+      onClose()
     }
-    window.addEventListener('keydown', handleKey)
-    return () => window.removeEventListener('keydown', handleKey)
-  }, [onClose, onSelectTask, results, activeIndex])
+  }
 
   return (
     <div
@@ -71,12 +66,18 @@ export function SearchOverlay({ onClose, onSelectTask }: SearchOverlayProps) {
       role="presentation"
       onClick={onClose}
     >
-      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
         className="w-full max-w-[560px] mx-4 bg-bg-elevated rounded-[14px] shadow-modal border border-separator overflow-hidden max-h-[70vh] flex flex-col"
         role="dialog"
         aria-modal="true"
         aria-label="Search tasks"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            onClose()
+          }
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search input */}
@@ -89,29 +90,50 @@ export function SearchOverlay({ onClose, onSelectTask }: SearchOverlayProps) {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={handleQueryChange}
-            placeholder="Search tasks, lists, and labels…"
-            className="flex-1 text-[16px] py-3.5 outline-none bg-transparent text-text-primary placeholder:text-text-tertiary"
+            onChange={event => { setQuery(event.target.value); resetResults() }}
+            onKeyDown={handleKey}
+            placeholder="Search tasks, notes and labels…"
+            className="flex-1 min-w-0 text-[16px] py-3.5 outline-none bg-transparent text-text-primary placeholder:text-text-secondary"
             aria-label="Search tasks"
           />
-          <kbd className="hidden md:inline-block font-mono text-[11px] text-text-quaternary bg-bg-secondary border border-separator rounded px-1.5 py-0.5">
-            ⌘K
-          </kbd>
+          <button type="button" aria-label="Close search" onClick={onClose}
+            className="size-11 -mr-2 shrink-0 text-text-secondary hover:text-text-primary text-xl">
+            ×
+          </button>
         </div>
 
+        {query.trim() && !loading && (
+          <div role="group" aria-label="Task status" className="flex gap-1 border-b border-separator px-2 py-1 shrink-0">
+            {FILTERS.map(name => (
+              <button
+                key={name}
+                type="button"
+                aria-pressed={filter === name}
+                onClick={() => { setFilter(name); resetResults() }}
+                className="flex-1 min-h-11 rounded-[8px] text-[13px] font-medium text-text-secondary hover:bg-bg-secondary aria-pressed:bg-accent-light aria-pressed:text-accent"
+              >
+                {name} <span className="tabular-nums">{matches[name].length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Results */}
-        {query.trim() && (
-          <div className="flex-1 overflow-y-auto">
+        {query.trim() && loading && <p role="status" className="px-4 py-3 text-sm text-text-secondary">Searching…</p>}
+        {query.trim() && !loading && (
+          <div key={filter + query} className="flex-1 overflow-y-auto">
             {results.length === 0 ? (
-              <div className="px-4 py-8 text-center text-text-tertiary text-sm">
-                No tasks found for "{query.trim()}"
+              <div role="status" className="px-4 py-8 text-center text-text-secondary text-sm break-words">
+                No {filter === 'All' ? '' : filter.toLowerCase() + ' '}tasks found for "{query.trim()}"
               </div>
             ) : (
               <div>
-                <div className="px-4 pt-3 pb-1 text-[11px] font-semibold text-text-tertiary uppercase tracking-wider">
-                  Tasks · {results.length}
+                <div role="status" className="px-4 pt-3 pb-1 text-[11px] font-semibold text-text-secondary uppercase tracking-wider">
+                  {visible.length < results.length
+                    ? `Showing ${visible.length} of ${results.length}`
+                    : `${results.length} ${results.length === 1 ? 'match' : 'matches'}`}
                 </div>
-                {results.map((task, i) => (
+                {visible.map((task, i) => (
                   <SearchResult
                     key={task.id}
                     task={task}
@@ -119,6 +141,20 @@ export function SearchOverlay({ onClose, onSelectTask }: SearchOverlayProps) {
                     onSelect={() => { onSelectTask(task.id); onClose() }}
                   />
                 ))}
+                {visible.length < results.length && (
+                  <button
+                    type="button"
+                    className="w-full min-h-11 text-sm font-semibold text-accent hover:bg-bg-secondary"
+                    onClick={event => {
+                      // Keyboard activation can remove the focused button on the last page.
+                      if (event.detail === 0) inputRef.current?.focus({ preventScroll: true })
+                      setIndex(limit)
+                      setLimit(limit + PAGE_SIZE)
+                    }}
+                  >
+                    Show more ({results.length - visible.length} remaining)
+                  </button>
+                )}
               </div>
             )}
           </div>
