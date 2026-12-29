@@ -180,6 +180,25 @@ func TestParseDateAndTime(t *testing.T) {
 	}
 }
 
+func TestCalendarSeriesThroughLeapYear(t *testing.T) {
+	start := time.Date(2027, 8, 31, 0, 0, 0, 0, time.UTC)
+	got := calendarSeries(start, "monthly")
+	want := []struct{ day, rule string }{
+		{"2027-08-31", "FREQ=MONTHLY;COUNT=1"},
+		{"2027-09-30", "FREQ=MONTHLY;COUNT=5"},
+		{"2028-02-29", "FREQ=MONTHLY;COUNT=12"},
+		{"2029-02-28", "FREQ=MONTHLY"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d series, want %d", len(got), len(want))
+	}
+	for i, series := range got {
+		if series.start.Format(time.DateOnly) != want[i].day || series.rule != want[i].rule {
+			t.Errorf("series %d = %+v, want %+v", i, series, want[i])
+		}
+	}
+}
+
 func TestMapRecurrenceToRRule(t *testing.T) {
 	tests := []struct {
 		name  string
