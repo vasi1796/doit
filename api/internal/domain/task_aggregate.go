@@ -594,7 +594,10 @@ func nextDueDate(current time.Time, rule RecurrenceRule) time.Time {
 	case RecurrenceWeekly:
 		return current.AddDate(0, 0, 7)
 	case RecurrenceMonthly:
-		return current.AddDate(0, 1, 0)
+		// Day zero of the following month is the last day of the target
+		// month. The adjusted date becomes the base for the next repeat.
+		last := time.Date(current.Year(), current.Month()+2, 0, 0, 0, 0, 0, current.Location()).Day()
+		return current.AddDate(0, 1, min(0, last-current.Day()))
 	case RecurrenceYearly:
 		return current.AddDate(1, 0, 0)
 	default:

@@ -78,7 +78,12 @@ function advanceCursor(cursor: Date, rule: string) {
   switch (rule) {
     case 'daily': cursor.setDate(cursor.getDate() + 1); break
     case 'weekly': cursor.setDate(cursor.getDate() + 7); break
-    case 'monthly': cursor.setMonth(cursor.getMonth() + 1); break
+    case 'monthly': {
+      // Match NextDueDate. Keep the adjusted day on subsequent repeats.
+      const last = new Date(cursor.getFullYear(), cursor.getMonth() + 2, 0).getDate()
+      cursor.setMonth(cursor.getMonth() + 1, Math.min(cursor.getDate(), last))
+      break
+    }
     case 'yearly': cursor.setFullYear(cursor.getFullYear() + 1); break
   }
 }
@@ -203,6 +208,7 @@ export function CalendarPage() {
               return (
                 <div
                   key={day.date}
+                  data-date={day.date}
                   className={`border-r border-b border-separator min-h-[80px] md:min-h-[100px] px-0.5 py-1 ${
                     day.inMonth ? 'bg-bg-elevated' : 'bg-bg-secondary'
                   }`}

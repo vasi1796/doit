@@ -12,6 +12,28 @@ import (
 	"github.com/vasi1796/doit/internal/hlc"
 )
 
+func TestMonthlyDueDates(t *testing.T) {
+	for _, tc := range []struct{ start, next, following string }{
+		{"2027-01-30", "2027-02-28", "2027-03-28"},
+		{"2028-01-31", "2028-02-29", "2028-03-29"},
+		{"2027-03-31", "2027-04-30", "2027-05-30"},
+		{"2027-12-15", "2028-01-15", "2028-02-15"},
+	} {
+		t.Run(tc.start, func(t *testing.T) {
+			date, err := time.Parse(time.DateOnly, tc.start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{tc.next, tc.following} {
+				date = NextDueDate(date, RecurrenceMonthly)
+				if got := date.Format(time.DateOnly); got != want {
+					t.Fatalf("next date = %s, want %s", got, want)
+				}
+			}
+		})
+	}
+}
+
 var (
 	testUserID = uuid.New()
 	testNow    = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
