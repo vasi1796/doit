@@ -200,6 +200,7 @@ test('the launch mark animates only during a cold start and respects reduced mot
   const status = page.getByRole('status').filter({ hasText: 'Loading tasks…' })
   const mark = page.locator('.loading-mark')
   await expect(status).toBeVisible()
+  await expect(page.getByRole('main')).toContainText('Loading tasks…')
   await expect(mark.locator('.loading-ring')).toHaveCSS('animation-name', 'loading-draw')
   await expect(mark.locator('.loading-tick')).toHaveCSS('animation-name', 'loading-check')
 
@@ -210,6 +211,7 @@ test('the launch mark animates only during a cold start and respects reduced mot
   release()
   await expect(page.getByText('Your inbox is clear')).toBeVisible()
   await expect(status).toHaveCount(0)
+  await expect(page.getByRole('main')).toContainText('Your inbox is clear')
 
   // Cached tasks are usable while the network is still catching up.
   await page.route('**/auth/me', route => route.abort())

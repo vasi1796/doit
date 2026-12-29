@@ -1,9 +1,13 @@
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion, useIsPresent, useReducedMotion } from 'framer-motion'
 
 export function TaskLoadingScreen() {
   const reduceMotion = useReducedMotion()
+  // During the exit animation the task page already owns the main landmark.
+  const isPresent = useIsPresent()
   return (
     <motion.div
+      role="main"
+      aria-hidden={!isPresent}
       className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-bg bg-[radial-gradient(circle_at_50%_42%,var(--color-accent-light),transparent_23rem)]"
       exit={{ opacity: 0 }}
       transition={{ duration: reduceMotion ? 0 : 0.18 }}

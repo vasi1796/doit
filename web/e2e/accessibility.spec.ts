@@ -5,6 +5,8 @@ import { mockApi } from './helpers/mock-api'
 async function waitForPage(page: import('@playwright/test').Page) {
   // Wait for the page content h1 inside <main>, not the sidebar "DoIt" h1
   await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 10_000 })
+  // The route can mount before AnimatePresence removes the loading screen.
+  await page.locator('.loading-mark').waitFor({ state: 'detached' })
   // Let enter animations finish so axe scans a settled tree. Infinite
   // animations (skeleton/sync pulses) are steady-state, not enter
   // transitions — they must not gate the wait
