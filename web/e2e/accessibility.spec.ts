@@ -68,6 +68,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     a11yTest('Label page', '/labels/label-1')
     a11yTest('Matrix page', '/matrix')
     a11yTest('Calendar page', '/calendar')
+    a11yTest('Empty calendar day', '/calendar?day=2000-01-01')
   })
 }
 

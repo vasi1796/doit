@@ -1,13 +1,18 @@
 import { TaskLoadingIndicator } from '../components/common/TaskLoadingScreen'
-import { useState, useMemo } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
+import { useCalendarDay } from '../hooks/useCalendarDay'
 import { useTasks } from '../hooks/useTasks'
 import { useLayoutContext } from '../hooks/useLayoutContext'
 import { InlineMarkdown } from '../components/common/InlineMarkdown'
+import { EmptyState } from '../components/common/EmptyState'
+import { PriorityFlag } from '../components/common/PriorityDot'
 import { PRIORITY_COLORS } from '../constants'
-import { toDateStr } from '../utils/date'
+import { formatDisplayTime, toDateStr } from '../utils/date'
 import type { Task } from '../api/types'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const fullDate = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' })
 
 function getCalendarDays(year: number, month: number): { date: string; inMonth: boolean }[] {
   const first = new Date(year, month, 1)
@@ -114,22 +119,80 @@ function CalendarTask({ entry, onSelect }: { entry: CalendarEntry; onSelect: (id
   )
 }
 
+function dayLabel(date: string) {
+  return fullDate.format(new Date(date + 'T12:00:00'))
+}
+
+function DayView({ date, entries }: { date: string; entries: CalendarEntry[] }) {
+  const { selectTask } = useLayoutContext()
+  const back = useRef<HTMLAnchorElement>(null)
+  useLayoutEffect(() => {
+    back.current?.focus()
+  }, [date])
+
+  return (
+    <section aria-label="Day calendar" className="px-6 pt-4 pb-24">
+      <Link ref={back} to="/calendar" className="inline-flex items-center gap-1 min-h-11 text-sm font-medium text-accent">
+        <span aria-hidden="true" className="text-xl">‹</span> Back to month
+      </Link>
+      <h1 className="text-[28px] font-semibold tracking-tight text-text-primary">
+        <time dateTime={date}>{dayLabel(date)}</time>
+      </h1>
+      {entries.length === 0 ? (
+        <EmptyState message="No tasks scheduled. Use + to add one." />
+      ) : (
+        <ul className="mt-4 divide-y divide-separator">
+          {entries.map(({ task, isPhantom }) => (
+            <li key={task.id}>
+              <button
+                type="button"
+                onClick={() => selectTask(task.id)}
+                className="w-full min-h-11 flex items-center gap-3 py-3 text-left text-text-primary hover:bg-bg-secondary"
+              >
+                <span className="w-4 shrink-0"><PriorityFlag priority={task.priority} size={14} /></span>
+                <span className="flex-1 min-w-0 break-words">
+                  <InlineMarkdown text={task.title} />
+                  {isPhantom && <span className="block text-xs text-text-secondary">Repeat preview · opens original task</span>}
+                </span>
+                {task.due_time && <span className="shrink-0 text-sm tabular-nums text-text-secondary">{formatDisplayTime(task.due_time)}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function CalendarPage() {
   const { tasks, loading } = useTasks({ completed: false })
   const { selectTask, today } = useLayoutContext()
 
+  const day = useCalendarDay()
   const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth())
+  const initial = day ? new Date(day + 'T12:00:00') : now
+  const [year, setYear] = useState(initial.getFullYear())
+  const [month, setMonth] = useState(initial.getMonth())
 
+  // Both the in-app link and browser Back return to the date that was open.
+  const lastDay = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (loading) return
+    if (!day && lastDay.current) document.getElementById(`calendar-${lastDay.current}`)?.focus()
+    lastDay.current = day
+  }, [day, loading])
 
   const days = useMemo(() => getCalendarDays(year, month), [year, month])
 
   const entriesByDate = useMemo(() => {
-    const rangeStart = days[0].date
-    const rangeEnd = days[days.length - 1].date
+    const rangeStart = day ?? days[0].date
+    const rangeEnd = day ?? days[days.length - 1].date
     return buildEntriesByDate(tasks, rangeStart, rangeEnd)
-  }, [tasks, days])
+  }, [tasks, days, day])
+
+  if (day) {
+    return loading ? <TaskLoadingIndicator /> : <DayView date={day} entries={entriesByDate[day] ?? []} />
+  }
 
   const goToPrev = () => {
     if (month === 0) { setYear(year - 1); setMonth(11) }
@@ -187,7 +250,7 @@ export function CalendarPage() {
       {loading ? (
         <TaskLoadingIndicator />
       ) : (
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 md:px-4 pb-4"
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 md:px-4 pb-24"
           role="region" aria-label="Month calendar"
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard scrolling even on empty months
           tabIndex={0}>
@@ -213,7 +276,13 @@ export function CalendarPage() {
                     day.inMonth ? 'bg-bg-elevated' : 'bg-bg-secondary'
                   }`}
                 >
-                  <div className="flex justify-end mb-0.5">
+                  <Link
+                    id={`calendar-${day.date}`}
+                    to={`?day=${day.date}`}
+                    aria-label={dayLabel(day.date)}
+                    aria-current={isToday ? 'date' : undefined}
+                    className={`flex justify-end min-h-11 min-w-11 rounded-md hover:bg-accent-light ${dayTasks.length ? 'items-center' : 'h-full pt-2.5'}`}
+                  >
                     <span className={`text-[12px] w-6 h-6 flex items-center justify-center rounded-full font-medium ${
                       isToday
                         ? 'bg-accent text-bg font-semibold'
@@ -223,13 +292,19 @@ export function CalendarPage() {
                     }`}>
                       {dayNum}
                     </span>
-                  </div>
+                  </Link>
                   <div className="space-y-0.5">
                     {dayTasks.slice(0, 3).map((entry, i) => (
                       <CalendarTask key={`${entry.task.id}-${entry.isPhantom ? 'p' : 'r'}-${i}`} entry={entry} onSelect={selectTask} />
                     ))}
                     {dayTasks.length > 3 && (
-                      <span className="text-[10px] text-text-tertiary pl-1 font-medium">+{dayTasks.length - 3} more</span>
+                      <Link
+                        to={`?day=${day.date}`}
+                        aria-label={`+${dayTasks.length - 3} more on ${dayLabel(day.date)}`}
+                        className="flex items-center min-h-11 min-w-11 text-[11px] font-medium text-accent rounded-md hover:bg-accent-light"
+                      >
+                        +{dayTasks.length - 3} more
+                      </Link>
                     )}
                   </div>
                 </div>

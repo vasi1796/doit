@@ -13,6 +13,7 @@ import { TaskLoadingScreen } from '../common/TaskLoadingScreen'
 import { InstallBanner } from '../common/InstallBanner'
 import { useAppStartup } from '../../hooks/useAppStartup'
 import { useLocalDay } from '../../hooks/useLocalDay'
+import { useCalendarDay } from '../../hooks/useCalendarDay'
 import { toDateStr, todayStr } from '../../utils/date'
 import { SearchOverlay } from '../common/SearchOverlay'
 import { TaskDetail } from '../tasks/TaskDetail'
@@ -77,7 +78,8 @@ function QuickAddModal({ lists, labels, pathname, onClose }: { lists: List[]; la
   const isToday = pathname === '/today'
 
   const prefilledListId = listMatch ? listMatch[1] : undefined
-  const prefilledDueDate = isToday ? todayStr() : undefined
+  const day = useCalendarDay()
+  const prefilledDueDate = isToday ? todayStr() : day
   const prefilledLabelId = labelMatch ? labelMatch[1] : undefined
 
   useEffect(() => {
