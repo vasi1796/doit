@@ -134,7 +134,7 @@ function DayView({ date, entries }: { date: string; entries: CalendarEntry[] }) 
         <time dateTime={date}>{dayLabel(date)}</time>
       </h1>
       {entries.length === 0 ? (
-        <EmptyState message="No tasks scheduled" hint="Use + to add a task for this day." />
+        <EmptyState message="No tasks scheduled. Use + to add one." />
       ) : (
         <ul className="mt-4 divide-y divide-separator">
           {entries.map(({ task, isPhantom }) => (
