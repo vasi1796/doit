@@ -90,6 +90,7 @@ func TestHandle(t *testing.T) {
 		taskEvent(taskID, userID, eventstore.EventLabelAdded, 3, domain.LabelAddedPayload{
 			LabelID: labelID,
 		}),
+		taskEvent(taskID, userID, eventstore.EventTaskCompleted, 4, domain.TaskCompletedPayload{CompletedAt: dueDate}),
 	}
 
 	tests := []struct {
@@ -138,7 +139,7 @@ func TestHandle(t *testing.T) {
 			loader := &stubLoader{events: tc.events}
 			creator := &stubCreator{err: tc.createErr}
 			em := broker.EventMessage{
-				EventID:     uuid.New(),
+				EventID:     recurringHistory[3].ID,
 				AggregateID: taskID,
 				EventType:   string(eventstore.EventTaskCompleted),
 				UserID:      userID,
@@ -169,5 +170,36 @@ func TestHandle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFirstScheduledCompletion(t *testing.T) {
+	taskID, userID := uuid.New(), uuid.New()
+	due := time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
+	history := []eventstore.Event{
+		taskEvent(taskID, userID, eventstore.EventTaskCreated, 1, domain.TaskCreatedPayload{Title: "Report", Position: "a"}),
+		taskEvent(taskID, userID, eventstore.EventTaskCompleted, 2, domain.TaskCompletedPayload{CompletedAt: due}),
+		taskEvent(taskID, userID, eventstore.EventTaskUncompleted, 3, domain.TaskUncompletedPayload{}),
+		taskEvent(taskID, userID, eventstore.EventTaskDueDateUpdated, 4, domain.TaskDueDateUpdatedPayload{DueDate: &due}),
+		taskEvent(taskID, userID, eventstore.EventTaskRecurrenceUpdated, 5, domain.TaskRecurrenceUpdatedPayload{RecurrenceRule: domain.RecurrenceWeekly}),
+		taskEvent(taskID, userID, eventstore.EventTaskCompleted, 6, domain.TaskCompletedPayload{CompletedAt: due}),
+		taskEvent(taskID, userID, eventstore.EventTaskUncompleted, 7, domain.TaskUncompletedPayload{}),
+		taskEvent(taskID, userID, eventstore.EventTaskTitleUpdated, 8, domain.TaskTitleUpdatedPayload{Title: "Later edit"}),
+		taskEvent(taskID, userID, eventstore.EventTaskCompleted, 9, domain.TaskCompletedPayload{CompletedAt: due}),
+	}
+	creator := &stubCreator{}
+	// Deliver in reverse order. The initial, unscheduled completion must
+	// neither create a task nor prevent the later schedule from starting.
+	for _, i := range []int{8, 5, 1} {
+		em := broker.EventMessage{EventID: history[i].ID, AggregateID: taskID, UserID: userID, EventType: string(eventstore.EventTaskCompleted)}
+		if err := Handle(t.Context(), &stubLoader{events: history}, creator, em, zerolog.Nop()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(creator.calls) != 1 {
+		t.Fatalf("got %d successors, want one", len(creator.calls))
+	}
+	if got := creator.calls[0]; got.TaskID != NextTaskID(history[5].ID) || got.Title != "Report" {
+		t.Fatalf("successor did not use the first scheduled completion: %+v", got)
 	}
 }
