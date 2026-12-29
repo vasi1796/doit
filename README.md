@@ -43,9 +43,10 @@ self-hosted installation with Caddy, TLS and Google sign-in, follow the
 
 ## Working offline
 
-The production build registers a service worker. After the first online
-visit, reload once while still online so it can cache the JavaScript and
-CSS. Reopening offline before that can leave the screen blank.
+On the first online visit, let DoIt finish loading and syncing your tasks.
+The production service worker saves the app, including its JavaScript and
+CSS, during installation. You can then reopen it offline without reloading
+online first.
 
 You can keep editing with no connection. Once connected, DoIt retries
 queued changes. If DoIt flags an unsynced change, expand it to inspect
